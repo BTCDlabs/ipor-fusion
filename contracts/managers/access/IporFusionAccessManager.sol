@@ -7,9 +7,13 @@ import {IIporFusionAccessManager} from "../../interfaces/IIporFusionAccessManage
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 
 import {RedemptionDelayLib} from "./RedemptionDelayLib.sol";
+import {IporFusionAccessManagersStorageLib} from "./IporFusionAccessManagersStorageLib.sol";
 import {PlasmaVault} from "../../vaults/PlasmaVault.sol";
 import {RoleExecutionTimelockLib} from "./RoleExecutionTimelockLib.sol";
-import {IporFusionAccessManagerInitializationLib, InitializationData} from "./IporFusionAccessManagerInitializationLib.sol";
+import {
+    IporFusionAccessManagerInitializationLib,
+    InitializationData
+} from "./IporFusionAccessManagerInitializationLib.sol";
 import {Roles} from "../../libraries/Roles.sol";
 
 /**
@@ -19,7 +23,7 @@ import {Roles} from "../../libraries/Roles.sol";
  *
  * Role-based permissions:
  * - ADMIN_ROLE: Can initialize the contract and manage roles
- * - GUARDIAN_ROLE: Can cancel operations and update target closed status
+ * - GUARDIAN_ROLE: Can cancel scheduled operations, close and reopen targets (emergency pause / unpause)
  * - ATOMIST_ROLE: Can manage vault configurations and market settings
  * - PUBLIC_ROLE: Used for publicly accessible functions
  * - TECH_CONTEXT_MANAGER_ROLE: Technical role for context operations
@@ -31,13 +35,29 @@ import {Roles} from "../../libraries/Roles.sol";
  * - convertToPublicVault: Restricted to TECH_PLASMA_VAULT_ROLE
  * - enableTransferShares: Restricted to TECH_PLASMA_VAULT_ROLE
  * - setMinimalExecutionDelaysForRoles: Restricted to TECH_PLASMA_VAULT_ROLE
+ * - setRedemptionDelay: Restricted to TECH_PLASMA_VAULT_ROLE (the OWNER_ROLE reaches it through
+ *   PlasmaVaultGovernance.setRedemptionDelay; that path is timelocked only when the owner account holds
+ *   OWNER_ROLE with a non-zero execution delay - the default initializer grants it with 0, i.e. immediate)
+ * - setRedemptionDelayExemption: Restricted to TECH_PLASMA_VAULT_ROLE (the OWNER_ROLE reaches it through
+ *   PlasmaVaultGovernance.setRedemptionDelayExemption)
  * - grantRole: Restricted to authorized roles (via onlyAuthorized)
  *
  * Security features:
  * - Role-based execution delays
  * - Redemption delay mechanism
+ * - Owner-managed list of accounts exempt from the redemption delay on exit, evaluated at exit time
  * - Guardian role for emergency actions
  * - Timelock controls for sensitive operations
+ *
+ * Storage layout (not upgradeable, deployed as EIP-1167 clones by AccessManagerFactory):
+ * - Slots 0-3 belong to OpenZeppelin AccessManager (_targets, _roles, _schedules, _executionId)
+ * - Slot 4 is `_customConsumingSchedule` (bool). Before IL-7910 slot 4 held the public
+ *   `REDEMPTION_DELAY_IN_SECONDS` state variable and the flag lived in slot 5; the delay now lives in the
+ *   ERC-7201 namespace io.ipor.managers.access.RedemptionDelay. NEVER put this implementation behind a proxy
+ *   that already holds pre-IL-7910 storage - a non-zero legacy delay in slot 4 would read as
+ *   `_customConsumingSchedule == true` permanently. The layout is pinned by RedemptionDelayUpdateTest.
+ * - The exempt accounts live in the ERC-7201 namespace io.ipor.managers.access.RedemptionDelayExemptions
+ *   (slot 0xc907ff1647cc23a1ed16a70292ca2dd8b68ec279b648a0a2e9599d2834e88f00), an EnumerableSet.AddressSet
  *
  */
 contract IporFusionAccessManager is Initializable, IIporFusionAccessManager, AccessManager {
@@ -45,14 +65,17 @@ contract IporFusionAccessManager is Initializable, IIporFusionAccessManager, Acc
     error TooShortExecutionDelayForRole(uint64 roleId, uint32 executionDelay);
     error TooLongRedemptionDelay(uint256 redemptionDelayInSeconds);
 
+    /// @notice Emitted when the vault-wide redemption delay is changed (also once at initialization, with old value 0)
+    /// @dev Carries the previous value so monitoring can alert on the exact transition (e.g. a change to or from 0)
+    /// @param oldRedemptionDelayInSeconds The redemption delay in force before the change
+    /// @param newRedemptionDelayInSeconds The redemption delay in force after the change
+    event RedemptionDelayUpdated(uint256 oldRedemptionDelayInSeconds, uint256 newRedemptionDelayInSeconds);
+
     /// @notice Maximum allowed redemption delay in seconds (7 days)
     uint256 public constant MAX_REDEMPTION_DELAY_IN_SECONDS = 7 days;
 
-    /// @notice Actual redemption delay in seconds for this instance
-    // solhint-disable-next-line var-name-mixedcase
-    uint256 public override REDEMPTION_DELAY_IN_SECONDS;
-
-    /// @dev Flag to track custom schedule consumption
+    /// @dev Flag to track custom schedule consumption. Occupies slot 4, right after OpenZeppelin AccessManager's
+    /// four state variables - see the storage layout note in the contract NatSpec
     bool private _customConsumingSchedule;
 
     /**
@@ -88,10 +111,7 @@ contract IporFusionAccessManager is Initializable, IIporFusionAccessManager, Acc
     /// @param redemptionDelayInSeconds_ The redemption delay in seconds
     /// @dev This method is used by both constructor and proxyInitialize to avoid code duplication
     function _initialize(address initialAdmin_, uint256 redemptionDelayInSeconds_) private {
-        if (redemptionDelayInSeconds_ > MAX_REDEMPTION_DELAY_IN_SECONDS) {
-            revert TooLongRedemptionDelay(redemptionDelayInSeconds_);
-        }
-        REDEMPTION_DELAY_IN_SECONDS = redemptionDelayInSeconds_;
+        _setRedemptionDelay(redemptionDelayInSeconds_);
         _grantRole(ADMIN_ROLE, initialAdmin_, 0, 0);
     }
 
@@ -167,9 +187,13 @@ contract IporFusionAccessManager is Initializable, IIporFusionAccessManager, Acc
     }
 
     /**
-     * @notice Updates whether a target contract is closed for operations
+     * @notice Updates whether a target contract is closed for operations (emergency pause / unpause)
      * @param target_ Target contract address
      * @param closed_ New closed status
+     * @dev A GUARDIAN_ROLE holder must have execution delay 0 and the role must keep a minimal execution delay floor of 0:
+     *      for a holder with a non-zero delay `canCall` requires a scheduled operation, and `schedule()` treats a custom
+     *      selector of the manager itself, such as this one, as unauthorized, so a delayed guardian can never pause or
+     *      reopen a target (IL-8384, IL-8394, IL-9658).
      * @custom:access Restricted to GUARDIAN_ROLE
      */
     function updateTargetClosed(address target_, bool closed_) external override restricted {
@@ -199,6 +223,8 @@ contract IporFusionAccessManager is Initializable, IIporFusionAccessManager, Acc
 
     /**
      * @notice Sets minimal execution delays for specified roles
+     * @dev The delay is a floor checked only when a role is granted; existing holders keep their delay until the role
+     * is granted to them again
      * @param rolesIds_ Array of role IDs
      * @param delays_ Array of corresponding delays
      * @custom:access Restricted to TECH_PLASMA_VAULT_ROLE
@@ -208,6 +234,48 @@ contract IporFusionAccessManager is Initializable, IIporFusionAccessManager, Acc
         uint256[] calldata delays_
     ) external override restricted {
         RoleExecutionTimelockLib.setMinimalExecutionDelaysForRoles(rolesIds_, delays_);
+    }
+
+    /**
+     * @notice Sets the vault-wide redemption delay
+     * @param redemptionDelayInSeconds_ The new redemption delay in seconds
+     * @dev The new value governs every account immediately - each account's unlock time is computed
+     * at check time as its last deposit timestamp plus the current delay, so lowering the delay
+     * releases existing depositors and raising it extends their locks, measured from their own deposits.
+     * Governance calls it through PlasmaVaultGovernance.setRedemptionDelay - AccessManager cannot schedule
+     * its own custom functions, so a setter restricted here to the OWNER_ROLE could never be timelocked.
+     * Note that the vault path is timelocked only when the calling owner holds OWNER_ROLE with a non-zero
+     * execution delay; with the default initializer configuration (execution delay 0) the change is immediate
+     * @custom:access Restricted to TECH_PLASMA_VAULT_ROLE (the PlasmaVault)
+     * @custom:risk Raising the delay retroactively locks accounts that deposited under a shorter (or zero) delay,
+     * for at most MAX_REDEMPTION_DELAY_IN_SECONDS counted from their last deposit - see PlasmaVaultGovernance
+     * @custom:error TooLongRedemptionDelay if redemptionDelayInSeconds_ exceeds MAX_REDEMPTION_DELAY_IN_SECONDS
+     */
+    function setRedemptionDelay(uint256 redemptionDelayInSeconds_) external override restricted {
+        _setRedemptionDelay(redemptionDelayInSeconds_);
+    }
+
+    /**
+     * @notice Adds or removes a batch of accounts to/from the redemption delay exemptions
+     * @param accounts_ The accounts to update
+     * @param exempt_ True to exempt the accounts from the redemption delay, false to remove the exemption
+     * @dev An exempt account behaves as if the vault-wide redemption delay were 0 when it withdraws, redeems,
+     * transfers or transferFroms. The exemption is evaluated at exit time, so granting and revoking take effect
+     * immediately. Governance calls it through PlasmaVaultGovernance.setRedemptionDelayExemption - AccessManager
+     * cannot schedule its own custom functions, so a setter restricted here to the OWNER_ROLE could never be
+     * timelocked; the vault path is timelocked only through the OWNER_ROLE execution delay.
+     * RedemptionDelayExemptionUpdated is emitted for every address, also when the state did not change.
+     * An empty batch is a no-op.
+     * @custom:access Restricted to TECH_PLASMA_VAULT_ROLE (the PlasmaVault)
+     * @custom:risk An exempt address can deposit and transfer fresh shares to a never-deposited address, which can
+     * then withdraw at once. The lock check sees only the address the vault passes (caller, share owner, from), so
+     * exempting a contract that acts for many users (a wrapper, router, zap or ContextManager-relayed path) exempts
+     * all of its users at once. An exemption also removes the same-block deposit -> withdraw guard that a 1-second
+     * delay provides. Only exempt trusted, specific addresses
+     * @custom:error Errors.WrongAddress if any of the accounts is the zero address (the whole batch reverts)
+     */
+    function setRedemptionDelayExemption(address[] calldata accounts_, bool exempt_) external override restricted {
+        RedemptionDelayLib.setRedemptionDelayExemption(accounts_, exempt_);
     }
 
     /**
@@ -237,19 +305,26 @@ contract IporFusionAccessManager is Initializable, IIporFusionAccessManager, Acc
      * @notice Retrieves the minimal execution delay configured for a specific role
      * @param roleId_ The role identifier to query
      * @return The minimal execution delay in seconds for the specified role
-     * @dev This delay represents the minimum time that must pass between scheduling and executing an operation
+     * @dev This is the floor for the execution delay of a NEW grant of the role. It is checked only when a role is
+     * granted (see _grantRoleInternal); holders granted earlier keep their own delay until the role is granted to
+     * them again. The delay in force for a holder is returned by getAccess(roleId_, account) of the OpenZeppelin
+     * AccessManager.
      * @custom:access No access restrictions - can be called by anyone
-     * @custom:security Used to enforce timelock restrictions on role operations
+     * @custom:security Used to constrain the execution delay of new role grants, not to timelock existing holders
      */
     function getMinimalExecutionDelayForRole(uint64 roleId_) external view override returns (uint256) {
         return RoleExecutionTimelockLib.getMinimalExecutionDelayForRole(roleId_);
     }
 
     /**
-     * @notice Retrieves the lock time for a specific account
+     * @notice Retrieves the effective unlock time for a specific account under the current redemption delay
      * @param account_ The account address to query
-     * @return The timestamp until which the account is locked for redemption operations
-     * @dev Used to enforce redemption delay periods after certain operations
+     * @return The timestamp until which the account is locked for redemption operations, computed as
+     * the account's last deposit timestamp plus the current REDEMPTION_DELAY_IN_SECONDS. May be in the
+     * past when the lock has already expired. Returns 0 when the account never deposited.
+     * @dev Used to enforce redemption delay periods after certain operations. The returned value moves
+     * immediately, in both directions, whenever the redemption delay is changed via setRedemptionDelay.
+     * Exemption-agnostic: it is also returned for exempt accounts - combine it with isRedemptionDelayExempt.
      * @custom:access No access restrictions - can be called by anyone
      * @custom:security
      * - Part of the redemption delay mechanism
@@ -258,6 +333,62 @@ contract IporFusionAccessManager is Initializable, IIporFusionAccessManager, Acc
      */
     function getAccountLockTime(address account_) external view override returns (uint256) {
         return RedemptionDelayLib.getAccountLockTime(account_);
+    }
+
+    /**
+     * @notice Checks whether an account is exempt from the redemption delay
+     * @param account_ The account address to check
+     * @return True when the account is exempt
+     * @custom:access No access restrictions - can be called by anyone
+     */
+    function isRedemptionDelayExempt(address account_) external view override returns (bool) {
+        return RedemptionDelayLib.isRedemptionDelayExempt(account_);
+    }
+
+    /**
+     * @notice Retrieves all accounts exempt from the redemption delay
+     * @return The full list of exempt accounts
+     * @dev The order is not stable across removals
+     * @custom:access No access restrictions - can be called by anyone
+     */
+    function getRedemptionDelayExemptions() external view override returns (address[] memory) {
+        return RedemptionDelayLib.getRedemptionDelayExemptions();
+    }
+
+    /**
+     * @notice Retrieves the number of accounts exempt from the redemption delay
+     * @return The number of exempt accounts
+     * @custom:access No access restrictions - can be called by anyone
+     */
+    function getRedemptionDelayExemptionsCount() external view override returns (uint256) {
+        return RedemptionDelayLib.getRedemptionDelayExemptionsCount();
+    }
+
+    /**
+     * @notice Retrieves a page of accounts exempt from the redemption delay
+     * @param offset_ Index of the first account to return
+     * @param limit_ Maximum number of accounts to return
+     * @return The requested page: empty when offset_ >= count, otherwise min(limit_, count - offset_) accounts
+     * @dev The order is not stable across removals, so read all pages in one block
+     * @custom:access No access restrictions - can be called by anyone
+     */
+    function getRedemptionDelayExemptionsAt(
+        uint256 offset_,
+        uint256 limit_
+    ) external view override returns (address[] memory) {
+        return RedemptionDelayLib.getRedemptionDelayExemptionsAt(offset_, limit_);
+    }
+
+    /**
+     * @notice Retrieves the current vault-wide redemption delay
+     * @return The redemption delay in seconds, changeable by the OWNER_ROLE via PlasmaVaultGovernance.setRedemptionDelay
+     * @dev The value lives in ERC-7201 namespaced storage; the constant-style name is kept for
+     * ABI compatibility with instances deployed when the value was set once at initialization
+     * @custom:access No access restrictions - can be called by anyone
+     */
+    // solhint-disable-next-line func-name-mixedcase
+    function REDEMPTION_DELAY_IN_SECONDS() external view override returns (uint256) {
+        return IporFusionAccessManagersStorageLib.getRedemptionDelay();
     }
 
     /**
@@ -272,6 +403,15 @@ contract IporFusionAccessManager is Initializable, IIporFusionAccessManager, Acc
      */
     function isConsumingScheduledOp() external view override returns (bytes4) {
         return _customConsumingSchedule ? this.isConsumingScheduledOp.selector : bytes4(0);
+    }
+
+    function _setRedemptionDelay(uint256 redemptionDelayInSeconds_) private {
+        if (redemptionDelayInSeconds_ > MAX_REDEMPTION_DELAY_IN_SECONDS) {
+            revert TooLongRedemptionDelay(redemptionDelayInSeconds_);
+        }
+        uint256 oldRedemptionDelayInSeconds = IporFusionAccessManagersStorageLib.getRedemptionDelay();
+        IporFusionAccessManagersStorageLib.setRedemptionDelay(redemptionDelayInSeconds_);
+        emit RedemptionDelayUpdated(oldRedemptionDelayInSeconds, redemptionDelayInSeconds_);
     }
 
     function _grantRoleInternal(uint64 roleId_, address account_, uint32 executionDelay_) internal {

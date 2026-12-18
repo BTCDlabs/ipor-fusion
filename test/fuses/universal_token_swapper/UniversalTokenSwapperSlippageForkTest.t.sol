@@ -21,6 +21,7 @@ import {UniversalTokenSwapperSubstrateLib} from "../../../contracts/fuses/univer
 import {FeeConfigHelper} from "../../test_helpers/FeeConfigHelper.sol";
 import {WithdrawManager} from "../../../contracts/managers/withdraw/WithdrawManager.sol";
 import {PlasmaVaultConfigurator} from "../../utils/PlasmaVaultConfigurator.sol";
+import {PlasmaVaultCloneLib} from "../../test_helpers/PlasmaVaultCloneLib.sol";
 
 /// @title UniversalTokenSwapperSlippageForkTest
 /// @notice Fork integration tests for configurable slippage and minAmountOut protection
@@ -270,7 +271,7 @@ contract UniversalTokenSwapperSlippageForkTest is Test {
         _withdrawManager = address(new WithdrawManager(address(_accessManager)));
 
         // plasma vault
-        _plasmaVault = address(new PlasmaVault());
+        _plasmaVault = address(PlasmaVaultCloneLib.newPlasmaVault());
         PlasmaVault(_plasmaVault).proxyInitialize(
             PlasmaVaultInitData(
                 "TEST PLASMA VAULT",
@@ -308,7 +309,7 @@ contract UniversalTokenSwapperSlippageForkTest is Test {
         _withdrawManager = address(new WithdrawManager(address(_accessManager)));
 
         // plasma vault
-        _plasmaVault = address(new PlasmaVault());
+        _plasmaVault = address(PlasmaVaultCloneLib.newPlasmaVault());
         PlasmaVault(_plasmaVault).proxyInitialize(
             PlasmaVaultInitData(
                 "TEST PLASMA VAULT",
@@ -371,13 +372,13 @@ contract UniversalTokenSwapperSlippageForkTest is Test {
             tokenOut: tokenOut,
             amountIn: amountIn,
             minAmountOut: minAmountOut,
-            data: UniversalTokenSwapperData({targets: targets, data: data})
+            data: UniversalTokenSwapperData({targets: targets, data: data, tokensToReturn: new address[](0)})
         });
 
         FuseAction[] memory enterCalls = new FuseAction[](1);
         enterCalls[0] = FuseAction(
             address(_universalTokenSwapperFuse),
-            abi.encodeWithSignature("enter((address,address,uint256,uint256,(address[],bytes[])))", enterData)
+            abi.encodeWithSignature("enter((address,address,uint256,uint256,(address[],bytes[],address[])))", enterData)
         );
 
         return enterCalls;

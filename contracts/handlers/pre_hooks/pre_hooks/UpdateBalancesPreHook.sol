@@ -20,12 +20,32 @@ import {FusesLib} from "../../../libraries/FusesLib.sol";
 /// - Protected by PlasmaVault's access control
 /// - No external configuration dependencies
 /// - Atomic balance updates for all markets
+/// - Refreshes every active market, so on a vault with a live EulerSwap pool it makes a user operation
+///   a trigger for refreshing the EULER_V2 market (11), which must not be reachable from user operations
+///   there (IL-9331). This also holds when the hook is nested in ExchangeRateValidatorPreHook, and for
+///   markets whose dependency graph (expanded recursively) contains market 11. See the Euler fuses README.
+/// - On a vault that holds a child PlasmaVault, the hook turns every hooked user operation into a read of the
+///   child's share price, which can be temporarily wrong while the child runs its `execute` batch or an instant
+///   withdrawal. This also holds when the hook is nested in ExchangeRateValidatorPreHook. Known limitation, no
+///   code guard (owner decision); see "Transient share-price views during `execute` and instant withdrawal (IL-9631, IL-9743)" in contracts/vaults/README.md.
 ///
 /// Comparison with UpdateBalancesIgnoreDustPreHook:
 /// - No dust threshold filtering
 /// - Updates all markets regardless of balance size
 /// - Lower implementation complexity
 /// - Higher gas usage for many small balance markets
+///
+/// ContextManager (runWithContext / runWithContextAndSignature):
+/// - The hook calls PlasmaVault(address(this)).updateMarketsBalances. PlasmaVault authorizes its own
+///   self-calls against the vault, so relayed calls on hooked selectors work like direct calls (IL-8310).
+/// - Vaults created from a PlasmaVault implementation that predates IL-8310 authorize this self-call
+///   against the context sender instead. There, a relayed call on a hooked selector reverts with
+///   AccessManagedUnauthorized unless the context sender itself holds UPDATE_MARKETS_BALANCES_ROLE;
+///   direct calls are not affected. The same applies when the hook is nested under
+///   ExchangeRateValidatorPreHook. Such vaults must treat relayed user operations on hooked selectors
+///   as unsupported, or move users to a vault created from a fixed implementation. Do not remove the
+///   vault from ContextManager's approved targets (admin batches rely on it) and do not make
+///   updateMarketsBalances public as a workaround.
 contract UpdateBalancesPreHook is IPreHook {
     /// @notice Executes the pre-hook logic to update all active market balances
     /// @dev This function:

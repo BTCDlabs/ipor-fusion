@@ -33,7 +33,13 @@ import {PriceOracleMiddlewareManager} from "../../contracts/managers/price/Price
 import {FeeConfig} from "../../contracts/managers/fee/FeeManagerFactory.sol";
 import {PlasmaVaultInitData} from "../../contracts/vaults/PlasmaVault.sol";
 import {PlasmaVaultStorageLib} from "../../contracts/libraries/PlasmaVaultStorageLib.sol";
+import {PlasmaVaultPauser} from "../../contracts/managers/pause/PlasmaVaultPauser.sol";
+import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
+import {Vm} from "forge-std/Vm.sol";
 contract FusionFactoryTest is Test {
+    /// @dev keccak256(abi.encode(uint256(keccak256("io.ipor.fusion.factory.FusionVaults")) - 1)) & ~bytes32(uint256(0xff))
+    bytes32 private constant FUSION_VAULTS_SLOT = 0xd8f986f99805409cbb90b99bdf93bd9819d8b8f9dd5c2456ffaf840ff9eb8900;
+
     FusionFactory public fusionFactory;
     FusionFactory public fusionFactoryImplementation;
     FusionFactoryStorageLib.FactoryAddresses public factoryAddresses;
@@ -124,24 +130,6 @@ contract FusionFactoryTest is Test {
         address priceManagerBase = address(new PriceOracleMiddlewareManager(owner, priceOracleMiddleware));
 
         address plasmaVaultCoreBase = address(new PlasmaVault());
-        PlasmaVault(plasmaVaultCoreBase).proxyInitialize(
-            PlasmaVaultInitData({
-                assetName: "fake",
-                assetSymbol: "fake",
-                underlyingToken: address(underlyingToken),
-                priceOracleMiddleware: priceOracleMiddleware,
-                feeConfig: FeeConfig({
-                    feeFactory: factoryAddresses.feeManagerFactory,
-                    iporDaoManagementFee: 111,
-                    iporDaoPerformanceFee: 222,
-                    iporDaoFeeRecipientAddress: address(this)
-                }),
-                accessManager: accessManagerBase,
-                plasmaVaultBase: plasmaVaultBase,
-                withdrawManager: withdrawManagerBase,
-                plasmaVaultVotesPlugin: address(0)
-            })
-        );
 
         address rewardsManagerBase = address(new RewardsClaimManager(owner, plasmaVaultCoreBase));
 
@@ -387,14 +375,77 @@ contract FusionFactoryTest is Test {
         vm.stopPrank();
     }
 
-    function testShouldNotRevertWhenUpdatingVestingPeriodWithZero() public {
+    function testShouldRevertWhenUpdatingVestingPeriodWithZero() public {
         // when/then
+        vm.expectRevert(FusionFactoryLib.InvalidVestingPeriod.selector);
         vm.startPrank(maintenanceManager);
         fusionFactory.updateVestingPeriodInSeconds(0);
         vm.stopPrank();
 
         // then
-        assertEq(fusionFactory.getVestingPeriodInSeconds(), 0);
+        assertEq(fusionFactory.getVestingPeriodInSeconds(), 1 weeks);
+    }
+
+    function testShouldRevertWhenUpdatingVestingPeriodAboveUint32Max() public {
+        // given
+        uint256 aboveUint32Max = uint256(type(uint32).max) + 1;
+
+        // when/then
+        vm.expectRevert(FusionFactoryLib.InvalidVestingPeriod.selector);
+        vm.startPrank(maintenanceManager);
+        fusionFactory.updateVestingPeriodInSeconds(aboveUint32Max);
+        vm.stopPrank();
+
+        // then
+        assertEq(fusionFactory.getVestingPeriodInSeconds(), 1 weeks);
+    }
+
+    function testShouldUpdateVestingPeriodInSecondsAtUint32Max() public {
+        // given
+        uint256 redemptionDelay = 1 seconds;
+        uint256 vestingPeriod = uint256(type(uint32).max);
+
+        vm.startPrank(maintenanceManager);
+        fusionFactory.updateVestingPeriodInSeconds(vestingPeriod);
+        vm.stopPrank();
+
+        // when
+        FusionFactoryLogicLib.FusionInstance memory instance = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+
+        // then
+        RewardsClaimManager rewardsClaimManager = RewardsClaimManager(instance.rewardsManager);
+        assertEq(rewardsClaimManager.getVestingData().vestingTime, vestingPeriod);
+    }
+
+    function testShouldUpdateVestingPeriodInSecondsToOne() public {
+        // given
+        uint256 redemptionDelay = 1 seconds;
+        uint256 vestingPeriod = 1;
+
+        vm.startPrank(maintenanceManager);
+        fusionFactory.updateVestingPeriodInSeconds(vestingPeriod);
+        vm.stopPrank();
+
+        // when
+        FusionFactoryLogicLib.FusionInstance memory instance = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+
+        // then
+        RewardsClaimManager rewardsClaimManager = RewardsClaimManager(instance.rewardsManager);
+        assertEq(rewardsClaimManager.getVestingData().vestingTime, vestingPeriod);
     }
 
     function testShouldCreateVaultWithoutAdmin() public {
@@ -569,6 +620,145 @@ contract FusionFactoryTest is Test {
 
         assertEq(accessManager.REDEMPTION_DELAY_IN_SECONDS(), redemptionDelay);
         assertEq(accessManager.REDEMPTION_DELAY_IN_SECONDS(), 0);
+    }
+
+    function testShouldOwnerChangeRedemptionDelayAfterVaultCreation() public {
+        // given
+        uint256 redemptionDelay = 123;
+
+        FusionFactoryLogicLib.FusionInstance memory instance = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+
+        IporFusionAccessManager accessManager = IporFusionAccessManager(instance.accessManager);
+        assertEq(accessManager.REDEMPTION_DELAY_IN_SECONDS(), redemptionDelay);
+
+        // when - the owner changes the delay through the vault's governance entry point
+        vm.prank(owner);
+        IPlasmaVaultGovernance(instance.plasmaVault).setRedemptionDelay(0);
+
+        // then
+        assertEq(accessManager.REDEMPTION_DELAY_IN_SECONDS(), 0);
+
+        // when
+        vm.prank(owner);
+        IPlasmaVaultGovernance(instance.plasmaVault).setRedemptionDelay(7 days);
+
+        // then
+        assertEq(accessManager.REDEMPTION_DELAY_IN_SECONDS(), 7 days);
+    }
+
+    function testShouldNotChangeRedemptionDelayDirectlyOnAccessManagerEvenWhenOwner() public {
+        // given - the access manager setter is reserved for the vault (TECH_PLASMA_VAULT_ROLE), the owner must go
+        // through PlasmaVaultGovernance.setRedemptionDelay so the OWNER_ROLE timelock can apply
+        uint256 redemptionDelay = 123;
+
+        FusionFactoryLogicLib.FusionInstance memory instance = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+
+        IporFusionAccessManager accessManager = IporFusionAccessManager(instance.accessManager);
+
+        // when
+        vm.expectRevert(abi.encodeWithSignature("AccessManagedUnauthorized(address)", owner));
+        vm.prank(owner);
+        accessManager.setRedemptionDelay(0);
+
+        // then
+        assertEq(accessManager.REDEMPTION_DELAY_IN_SECONDS(), redemptionDelay);
+    }
+
+    function testShouldNotChangeRedemptionDelayAfterVaultCreationWhenNotOwner() public {
+        // given
+        uint256 redemptionDelay = 123;
+
+        FusionFactoryLogicLib.FusionInstance memory instance = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+
+        IporFusionAccessManager accessManager = IporFusionAccessManager(instance.accessManager);
+
+        // when
+        vm.expectRevert(abi.encodeWithSignature("AccessManagedUnauthorized(address)", adminOne));
+        vm.prank(adminOne);
+        IPlasmaVaultGovernance(instance.plasmaVault).setRedemptionDelay(0);
+
+        vm.expectRevert(abi.encodeWithSignature("AccessManagedUnauthorized(address)", adminOne));
+        vm.prank(adminOne);
+        accessManager.setRedemptionDelay(0);
+
+        // then
+        assertEq(accessManager.REDEMPTION_DELAY_IN_SECONDS(), redemptionDelay);
+    }
+
+    function testShouldPauseVaultThroughPlasmaVaultPauserWithGuardianRole() public {
+        // given - IL-7725: the pauser contract uses the same updateTargetClosed / GUARDIAN_ROLE path as a human guardian
+        FusionFactoryLogicLib.FusionInstance memory instance = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            0,
+            owner,
+            0
+        );
+        IporFusionAccessManager accessManager = IporFusionAccessManager(instance.accessManager);
+
+        assertEq(
+            accessManager.getTargetFunctionRole(
+                instance.accessManager,
+                IporFusionAccessManager.updateTargetClosed.selector
+            ),
+            Roles.GUARDIAN_ROLE,
+            "updateTargetClosed mapped to GUARDIAN_ROLE"
+        );
+        assertEq(accessManager.getRoleAdmin(Roles.GUARDIAN_ROLE), Roles.OWNER_ROLE, "owner administers GUARDIAN_ROLE");
+
+        // and - a guardian appointed after creation needs GUARDIAN_ROLE only to pause and unpause
+        address guardian = makeAddr("guardian");
+        vm.prank(owner);
+        accessManager.grantRole(Roles.GUARDIAN_ROLE, guardian, 0);
+
+        vm.startPrank(guardian);
+        accessManager.updateTargetClosed(instance.plasmaVault, true);
+        assertTrue(accessManager.isTargetClosed(instance.plasmaVault), "guardian paused");
+        accessManager.updateTargetClosed(instance.plasmaVault, false);
+        assertFalse(accessManager.isTargetClosed(instance.plasmaVault), "guardian unpaused");
+        vm.stopPrank();
+
+        // when - governance opts in: the owner grants GUARDIAN_ROLE to a PlasmaVaultPauser, no other access manager change
+        PlasmaVaultPauser pauser = new PlasmaVaultPauser(owner);
+        address emergencyKey = makeAddr("emergencyKey");
+        vm.startPrank(owner);
+        accessManager.grantRole(Roles.GUARDIAN_ROLE, address(pauser), 0);
+        pauser.addToWhitelist(instance.plasmaVault, emergencyKey);
+        vm.stopPrank();
+
+        vm.prank(emergencyKey);
+        pauser.pause(instance.plasmaVault);
+
+        // then
+        assertTrue(accessManager.isTargetClosed(instance.plasmaVault), "vault paused through the PlasmaVaultPauser");
+        assertFalse(pauser.isWhitelisted(instance.plasmaVault, emergencyKey), "one-shot entry consumed");
+
+        // and - the guardian reopens the vault, the pauser contract has no function for it
+        vm.prank(guardian);
+        accessManager.updateTargetClosed(instance.plasmaVault, false);
+        assertFalse(accessManager.isTargetClosed(instance.plasmaVault), "guardian reopened the vault");
     }
 
     function testShouldCreateVaultWithCorrectWithdrawWindow() public {
@@ -890,7 +1080,6 @@ contract FusionFactoryTest is Test {
         assertTrue(instance.rewardsManager != address(0));
         assertTrue(instance.contextManager != address(0));
         assertTrue(instance.feeManager != address(0));
-
     }
 
     function testShouldRevertUpgradeWhenNotOwner() public {
@@ -1697,14 +1886,14 @@ contract FusionFactoryTest is Test {
         // given
         FusionFactoryStorageLib.FeePackage[] memory packages = new FusionFactoryStorageLib.FeePackage[](1);
         packages[0] = FusionFactoryStorageLib.FeePackage({
-            managementFee: 10001, // > 10000
+            managementFee: 501, // > PlasmaVaultLib.MANAGEMENT_MAX_FEE_IN_PERCENTAGE (500)
             performanceFee: 500,
             feeRecipient: address(0x111)
         });
 
         // when / then
         vm.startPrank(daoFeeManager);
-        vm.expectRevert(abi.encodeWithSelector(FusionFactoryLib.FeeExceedsMaximum.selector, 10001, 10000));
+        vm.expectRevert(abi.encodeWithSelector(FusionFactoryLib.FeeExceedsMaximum.selector, 501, 500));
         fusionFactory.setDaoFeePackages(packages);
         vm.stopPrank();
     }
@@ -1714,15 +1903,95 @@ contract FusionFactoryTest is Test {
         FusionFactoryStorageLib.FeePackage[] memory packages = new FusionFactoryStorageLib.FeePackage[](1);
         packages[0] = FusionFactoryStorageLib.FeePackage({
             managementFee: 500,
-            performanceFee: 10001, // > 10000
+            performanceFee: 5001, // > PlasmaVaultLib.PERFORMANCE_MAX_FEE_IN_PERCENTAGE (5000)
             feeRecipient: address(0x111)
         });
 
         // when / then
         vm.startPrank(daoFeeManager);
-        vm.expectRevert(abi.encodeWithSelector(FusionFactoryLib.FeeExceedsMaximum.selector, 10001, 10000));
+        vm.expectRevert(abi.encodeWithSelector(FusionFactoryLib.FeeExceedsMaximum.selector, 5001, 5000));
         fusionFactory.setDaoFeePackages(packages);
         vm.stopPrank();
+    }
+
+    function testShouldRevertWhenSetDaoFeePackagesWithManagementFeeAboveVaultCap() public {
+        // given - PlasmaVaultLib.MANAGEMENT_MAX_FEE_IN_PERCENTAGE is 500 (5%)
+        FusionFactoryStorageLib.FeePackage[] memory packages = new FusionFactoryStorageLib.FeePackage[](1);
+        packages[0] = FusionFactoryStorageLib.FeePackage({
+            managementFee: 501, // > PlasmaVaultLib.MANAGEMENT_MAX_FEE_IN_PERCENTAGE (500)
+            performanceFee: 0,
+            feeRecipient: address(0x111)
+        });
+
+        // when / then
+        vm.startPrank(daoFeeManager);
+        vm.expectRevert(abi.encodeWithSelector(FusionFactoryLib.FeeExceedsMaximum.selector, 501, 500));
+        fusionFactory.setDaoFeePackages(packages);
+        vm.stopPrank();
+    }
+
+    function testShouldRevertWhenSetDaoFeePackagesWithPerformanceFeeAboveVaultCap() public {
+        // given - PlasmaVaultLib.PERFORMANCE_MAX_FEE_IN_PERCENTAGE is 5000 (50%)
+        FusionFactoryStorageLib.FeePackage[] memory packages = new FusionFactoryStorageLib.FeePackage[](1);
+        packages[0] = FusionFactoryStorageLib.FeePackage({
+            managementFee: 0,
+            performanceFee: 5001, // > PlasmaVaultLib.PERFORMANCE_MAX_FEE_IN_PERCENTAGE (5000)
+            feeRecipient: address(0x111)
+        });
+
+        // when / then
+        vm.startPrank(daoFeeManager);
+        vm.expectRevert(abi.encodeWithSelector(FusionFactoryLib.FeeExceedsMaximum.selector, 5001, 5000));
+        fusionFactory.setDaoFeePackages(packages);
+        vm.stopPrank();
+    }
+
+    function testShouldRevertWhenSetDaoFeePackagesWithManagementFeeAtOldFactoryBound() public {
+        // given - the finding's PoC value: the old (incorrect) factory bound of 10_000 must no longer be accepted
+        FusionFactoryStorageLib.FeePackage[] memory packages = new FusionFactoryStorageLib.FeePackage[](1);
+        packages[0] = FusionFactoryStorageLib.FeePackage({
+            managementFee: 10_000,
+            performanceFee: 0,
+            feeRecipient: address(0x111)
+        });
+
+        // when / then
+        vm.startPrank(daoFeeManager);
+        vm.expectRevert(abi.encodeWithSelector(FusionFactoryLib.FeeExceedsMaximum.selector, 10_000, 500));
+        fusionFactory.setDaoFeePackages(packages);
+        vm.stopPrank();
+    }
+
+    function testShouldRejectOversizedDaoPackageInsteadOfBrickingClone() public {
+        // given - an oversized package must never be stored; clone() at an untouched index must keep working
+        uint256 lengthBefore = fusionFactory.getDaoFeePackagesLength();
+
+        FusionFactoryStorageLib.FeePackage[] memory packages = new FusionFactoryStorageLib.FeePackage[](1);
+        packages[0] = FusionFactoryStorageLib.FeePackage({
+            managementFee: 10_000,
+            performanceFee: 0,
+            feeRecipient: address(0x111)
+        });
+
+        // when / then - the setter itself must reject the oversized package
+        vm.startPrank(daoFeeManager);
+        vm.expectRevert(abi.encodeWithSelector(FusionFactoryLib.FeeExceedsMaximum.selector, 10_000, 500));
+        fusionFactory.setDaoFeePackages(packages);
+        vm.stopPrank();
+
+        // then - storage is untouched and clone() at index 0 still succeeds
+        assertEq(fusionFactory.getDaoFeePackagesLength(), lengthBefore, "Package array must be unchanged");
+
+        uint256 redemptionDelay = 1 seconds;
+        FusionFactoryLogicLib.FusionInstance memory instance = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+        assertTrue(instance.plasmaVault != address(0), "clone() must still succeed");
     }
 
     function testShouldRevertWhenSetDaoFeePackagesWithZeroFeeRecipient() public {
@@ -1755,14 +2024,7 @@ contract FusionFactoryTest is Test {
 
         // when / then
         vm.expectRevert(abi.encodeWithSelector(FusionFactoryLib.DaoFeePackageIndexOutOfBounds.selector, 10, 2));
-        fusionFactory.clone(
-            "Test Asset",
-            "TEST",
-            address(underlyingToken),
-            redemptionDelay,
-            owner,
-            10
-        );
+        fusionFactory.clone("Test Asset", "TEST", address(underlyingToken), redemptionDelay, owner, 10);
     }
 
     function testShouldRevertWhenCloneWithInvalidDaoFeePackageIndex() public {
@@ -1771,14 +2033,7 @@ contract FusionFactoryTest is Test {
 
         // when / then
         vm.expectRevert(abi.encodeWithSelector(FusionFactoryLogicLib.DaoFeePackageIndexOutOfBounds.selector, 10, 2));
-        fusionFactory.clone(
-            "Test Asset",
-            "TEST",
-            address(underlyingToken),
-            redemptionDelay,
-            owner,
-            10
-        );
+        fusionFactory.clone("Test Asset", "TEST", address(underlyingToken), redemptionDelay, owner, 10);
     }
 
     function testShouldCreateVaultWithDifferentDaoFeePackages() public {
@@ -1857,7 +2112,7 @@ contract FusionFactoryTest is Test {
 
         FusionFactoryStorageLib.FeePackage[] memory newPackages = new FusionFactoryStorageLib.FeePackage[](1);
         newPackages[0] = FusionFactoryStorageLib.FeePackage({
-            managementFee: 999,
+            managementFee: 499,
             performanceFee: 888,
             feeRecipient: address(0x444)
         });
@@ -1870,7 +2125,7 @@ contract FusionFactoryTest is Test {
         // then - array should be replaced, not appended
         assertEq(fusionFactory.getDaoFeePackagesLength(), 1, "Should have 1 package after replacement");
         FusionFactoryStorageLib.FeePackage memory pkg = fusionFactory.getDaoFeePackage(0);
-        assertEq(pkg.managementFee, 999);
+        assertEq(pkg.managementFee, 499);
         assertEq(pkg.performanceFee, 888);
         assertEq(pkg.feeRecipient, address(0x444));
     }
@@ -1909,7 +2164,8 @@ contract FusionFactoryTest is Test {
         // given - PlasmaVaultLib limits:
         // - MANAGEMENT_MAX_FEE_IN_PERCENTAGE = 500 (5%)
         // - PERFORMANCE_MAX_FEE_IN_PERCENTAGE = 5000 (50%)
-        // Note: The factory validates up to 10000 (100%), but PlasmaVault has stricter limits
+        // Note: The factory validates against these same PlasmaVaultLib caps (strict `>`), so exactly
+        // 500/5000 is the maximum accepted value and remains clone-able
         FusionFactoryStorageLib.FeePackage[] memory packages = new FusionFactoryStorageLib.FeePackage[](1);
         packages[0] = FusionFactoryStorageLib.FeePackage({
             managementFee: 500, // 5% - max allowed by PlasmaVault for management
@@ -1936,5 +2192,472 @@ contract FusionFactoryTest is Test {
         FeeManager feeManager = FeeManager(instance.feeManager);
         assertEq(feeManager.IPOR_DAO_MANAGEMENT_FEE(), 500, "Max DAO management fee allowed");
         assertEq(feeManager.IPOR_DAO_PERFORMANCE_FEE(), 5000, "Max DAO performance fee allowed");
+    }
+
+    // ======================= Fusion Vault Registry Tests =======================
+
+    function testShouldRegisterPlasmaVaultWhenClone() public {
+        // given
+        uint256 redemptionDelay = 1 seconds;
+
+        // when
+        FusionFactoryLogicLib.FusionInstance memory instance = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+
+        // then
+        assertTrue(fusionFactory.isFusionVault(instance.plasmaVault), "Cloned PlasmaVault should be registered");
+        assertEq(
+            vm.load(address(fusionFactory), _fusionVaultMappingSlot(instance.plasmaVault)),
+            bytes32(uint256(1)),
+            "Raw registry slot should be set on the factory proxy"
+        );
+    }
+
+    function testShouldRegisterPlasmaVaultWhenCloneSupervised() public {
+        // given
+        uint256 redemptionDelay = 1 seconds;
+
+        // when
+        vm.startPrank(maintenanceManager);
+        FusionFactoryLogicLib.FusionInstance memory instance = fusionFactory.cloneSupervised(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+        vm.stopPrank();
+
+        // then
+        assertTrue(
+            fusionFactory.isFusionVault(instance.plasmaVault),
+            "Supervised cloned PlasmaVault should be registered"
+        );
+        assertEq(
+            vm.load(address(fusionFactory), _fusionVaultMappingSlot(instance.plasmaVault)),
+            bytes32(uint256(1)),
+            "Raw registry slot should be set on the factory proxy"
+        );
+    }
+
+    function testShouldNotRegisterPlasmaVaultClonedDirectlyByPlasmaVaultFactory() public {
+        // given
+        FusionFactoryStorageLib.FactoryAddresses memory currentFactoryAddresses = fusionFactory.getFactoryAddresses();
+        FusionFactoryStorageLib.BaseAddresses memory baseAddresses = fusionFactory.getBaseAddresses();
+
+        // when
+        address directPlasmaVault = PlasmaVaultFactory(currentFactoryAddresses.plasmaVaultFactory).clone(
+            baseAddresses.plasmaVaultCoreBase,
+            1,
+            PlasmaVaultInitData({
+                assetName: "Direct Asset",
+                assetSymbol: "DIRECT",
+                underlyingToken: address(underlyingToken),
+                priceOracleMiddleware: priceOracleMiddleware,
+                feeConfig: FeeConfig({
+                    feeFactory: currentFactoryAddresses.feeManagerFactory,
+                    iporDaoManagementFee: 111,
+                    iporDaoPerformanceFee: 222,
+                    iporDaoFeeRecipientAddress: address(this)
+                }),
+                accessManager: baseAddresses.accessManagerBase,
+                plasmaVaultBase: plasmaVaultBase,
+                withdrawManager: baseAddresses.withdrawManagerBase,
+                plasmaVaultVotesPlugin: address(0)
+            })
+        );
+
+        // then
+        assertTrue(directPlasmaVault.code.length > 0, "Direct PlasmaVault should be deployed");
+        assertFalse(
+            fusionFactory.isFusionVault(directPlasmaVault),
+            "PlasmaVault cloned directly by PlasmaVaultFactory should not be registered"
+        );
+        assertEq(
+            vm.load(address(fusionFactory), _fusionVaultMappingSlot(directPlasmaVault)),
+            bytes32(0),
+            "Raw registry slot should be empty for a direct PlasmaVaultFactory clone"
+        );
+    }
+
+    function testShouldNotRegisterNonPlasmaVaultAddresses() public {
+        // given
+        uint256 redemptionDelay = 1 seconds;
+        FusionFactoryLogicLib.FusionInstance memory instance = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+
+        // when / then
+        assertTrue(fusionFactory.isFusionVault(instance.plasmaVault), "Cloned PlasmaVault should be registered");
+        assertFalse(fusionFactory.isFusionVault(address(0)), "Zero address should not be registered");
+        assertFalse(fusionFactory.isFusionVault(makeAddr("eoa")), "EOA should not be registered");
+        assertFalse(fusionFactory.isFusionVault(instance.accessManager), "AccessManager should not be registered");
+        assertFalse(fusionFactory.isFusionVault(instance.withdrawManager), "WithdrawManager should not be registered");
+        assertFalse(fusionFactory.isFusionVault(instance.priceManager), "PriceManager should not be registered");
+        assertFalse(fusionFactory.isFusionVault(instance.rewardsManager), "RewardsManager should not be registered");
+        assertFalse(fusionFactory.isFusionVault(instance.contextManager), "ContextManager should not be registered");
+        assertFalse(fusionFactory.isFusionVault(instance.feeManager), "FeeManager should not be registered");
+        assertFalse(
+            fusionFactory.isFusionVault(fusionFactory.getBaseAddresses().plasmaVaultCoreBase),
+            "PlasmaVault core base should not be registered"
+        );
+        assertFalse(fusionFactory.isFusionVault(address(fusionFactory)), "Factory proxy should not be registered");
+    }
+
+    function testShouldIsolateFusionVaultRegistryPerFactoryProxy() public {
+        // given
+        FusionFactory otherFusionFactory = _deployConfiguredFusionFactoryProxy();
+        uint256 redemptionDelay = 1 seconds;
+
+        // when
+        FusionFactoryLogicLib.FusionInstance memory instanceA = fusionFactory.clone(
+            "Test Asset A",
+            "TESTA",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+        FusionFactoryLogicLib.FusionInstance memory instanceB = otherFusionFactory.clone(
+            "Test Asset B",
+            "TESTB",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+
+        // then
+        assertEq(
+            vm.load(address(otherFusionFactory), ERC1967Utils.IMPLEMENTATION_SLOT),
+            vm.load(address(fusionFactory), ERC1967Utils.IMPLEMENTATION_SLOT),
+            "Both proxies should share the same implementation"
+        );
+        assertTrue(fusionFactory.isFusionVault(instanceA.plasmaVault), "Vault A should be registered on proxy A");
+        assertFalse(otherFusionFactory.isFusionVault(instanceA.plasmaVault), "Vault A should not be registered on B");
+        assertTrue(otherFusionFactory.isFusionVault(instanceB.plasmaVault), "Vault B should be registered on proxy B");
+        assertFalse(fusionFactory.isFusionVault(instanceB.plasmaVault), "Vault B should not be registered on A");
+
+        assertEq(
+            vm.load(address(fusionFactory), _fusionVaultMappingSlot(instanceA.plasmaVault)),
+            bytes32(uint256(1)),
+            "Raw slot for vault A should be set on proxy A"
+        );
+        assertEq(
+            vm.load(address(otherFusionFactory), _fusionVaultMappingSlot(instanceA.plasmaVault)),
+            bytes32(0),
+            "Raw slot for vault A should be empty on proxy B"
+        );
+        assertEq(
+            vm.load(address(otherFusionFactory), _fusionVaultMappingSlot(instanceB.plasmaVault)),
+            bytes32(uint256(1)),
+            "Raw slot for vault B should be set on proxy B"
+        );
+        assertEq(
+            vm.load(address(fusionFactory), _fusionVaultMappingSlot(instanceB.plasmaVault)),
+            bytes32(0),
+            "Raw slot for vault B should be empty on proxy A"
+        );
+    }
+
+    function testShouldKeepVersionAndIncrementIndexOncePerRegisteredClone() public {
+        // given
+        uint256 redemptionDelay = 1 seconds;
+        uint256 versionBefore = fusionFactory.getFusionFactoryVersion();
+        uint256 indexBefore = fusionFactory.getFusionFactoryIndex();
+
+        // when
+        FusionFactoryLogicLib.FusionInstance memory instance = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+
+        // then
+        assertEq(fusionFactory.getFusionFactoryVersion(), versionBefore, "Version should not change on clone");
+        assertEq(instance.version, versionBefore, "Instance version should equal factory version");
+        assertEq(fusionFactory.getFusionFactoryIndex(), indexBefore + 1, "Index should increase exactly once");
+        assertEq(instance.index, indexBefore + 1, "Instance index should equal the new factory index");
+
+        // when
+        vm.startPrank(maintenanceManager);
+        FusionFactoryLogicLib.FusionInstance memory supervisedInstance = fusionFactory.cloneSupervised(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+        vm.stopPrank();
+
+        // then
+        assertEq(
+            fusionFactory.getFusionFactoryVersion(),
+            versionBefore,
+            "Version should not change on cloneSupervised"
+        );
+        assertEq(supervisedInstance.version, versionBefore, "Supervised instance version should equal factory version");
+        assertEq(fusionFactory.getFusionFactoryIndex(), indexBefore + 2, "Index should increase exactly once again");
+        assertEq(supervisedInstance.index, indexBefore + 2, "Supervised instance index should equal the new index");
+        assertTrue(fusionFactory.isFusionVault(instance.plasmaVault), "First vault should be registered");
+        assertTrue(
+            fusionFactory.isFusionVault(supervisedInstance.plasmaVault),
+            "Supervised vault should be registered"
+        );
+    }
+
+    function testShouldPreserveFusionVaultRegistryAndIndexAfterUpgrade() public {
+        // given
+        uint256 redemptionDelay = 1 seconds;
+        FusionFactoryLogicLib.FusionInstance memory instanceBefore = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+        uint256 indexBefore = fusionFactory.getFusionFactoryIndex();
+        uint256 versionBefore = fusionFactory.getFusionFactoryVersion();
+        FusionFactory newImplementation = new FusionFactory();
+
+        // when
+        vm.startPrank(owner);
+        fusionFactory.upgradeToAndCall(address(newImplementation), "");
+        vm.stopPrank();
+
+        // then
+        assertEq(
+            vm.load(address(fusionFactory), ERC1967Utils.IMPLEMENTATION_SLOT),
+            bytes32(uint256(uint160(address(newImplementation)))),
+            "Proxy should point to the new implementation"
+        );
+        assertTrue(fusionFactory.isFusionVault(instanceBefore.plasmaVault), "Registry entry should survive upgrade");
+        assertEq(
+            vm.load(address(fusionFactory), _fusionVaultMappingSlot(instanceBefore.plasmaVault)),
+            bytes32(uint256(1)),
+            "Raw registry slot should survive upgrade"
+        );
+        assertEq(fusionFactory.getFusionFactoryIndex(), indexBefore, "Index should survive upgrade");
+        assertEq(fusionFactory.getFusionFactoryVersion(), versionBefore, "Version should survive upgrade");
+
+        // when
+        FusionFactoryLogicLib.FusionInstance memory instanceAfter = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+
+        // then
+        assertTrue(fusionFactory.isFusionVault(instanceAfter.plasmaVault), "Post-upgrade vault should be registered");
+        assertEq(fusionFactory.getFusionFactoryIndex(), indexBefore + 1, "Index should increase exactly once");
+        assertEq(instanceAfter.index, indexBefore + 1, "Post-upgrade instance index should follow preserved index");
+    }
+
+    function testShouldEmitFusionInstanceCreatedWithUnchangedPayloadWhenClone() public {
+        // given
+        uint256 redemptionDelay = 1 seconds;
+        uint256 indexBefore = fusionFactory.getFusionFactoryIndex();
+        bytes32 expectedEventSignature = keccak256(
+            "FusionInstanceCreated(uint256,uint256,string,string,uint8,address,string,uint8,address,address,address,address)"
+        );
+
+        // when
+        vm.recordLogs();
+        FusionFactoryLogicLib.FusionInstance memory instance = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        // then
+        assertEq(FusionFactoryLib.FusionInstanceCreated.selector, expectedEventSignature, "Event signature changed");
+
+        FusionFactoryLogicLib.FusionInstance memory expected;
+        expected.index = indexBefore + 1;
+        expected.version = fusionFactory.getFusionFactoryVersion();
+        expected.assetName = "Test Asset";
+        expected.assetSymbol = "TEST";
+        expected.assetDecimals = PlasmaVault(instance.plasmaVault).decimals();
+        expected.underlyingToken = address(underlyingToken);
+        expected.underlyingTokenSymbol = "TEST";
+        expected.underlyingTokenDecimals = 18;
+        expected.initialOwner = owner;
+        expected.plasmaVault = instance.plasmaVault;
+        expected.plasmaVaultBase = plasmaVaultBase;
+        expected.feeManager = instance.feeManager;
+
+        uint256 matchingLogs;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics.length > 0 && logs[i].topics[0] == expectedEventSignature) {
+                ++matchingLogs;
+                assertEq(logs[i].emitter, address(fusionFactory), "Event should be emitted by the factory proxy");
+                assertEq(logs[i].topics.length, 1, "Event should have no indexed parameters");
+                assertEq(logs[i].data, _encodeFusionInstanceCreatedData(expected), "Event payload changed");
+            }
+        }
+        assertEq(matchingLogs, 1, "FusionInstanceCreated should be emitted exactly once");
+        assertTrue(fusionFactory.isFusionVault(instance.plasmaVault), "Cloned PlasmaVault should be registered");
+    }
+
+    function testShouldNotRegisterAnyAddressWhenCloneRevertsOnInvalidDaoFeePackageIndex() public {
+        // given
+        uint256 redemptionDelay = 1 seconds;
+        address plasmaVaultFactory = fusionFactory.getFactoryAddresses().plasmaVaultFactory;
+        address predictedPlasmaVault = vm.computeCreateAddress(plasmaVaultFactory, vm.getNonce(plasmaVaultFactory));
+        uint256 indexBefore = fusionFactory.getFusionFactoryIndex();
+
+        // when
+        vm.expectRevert(abi.encodeWithSelector(FusionFactoryLogicLib.DaoFeePackageIndexOutOfBounds.selector, 10, 2));
+        fusionFactory.clone("Test Asset", "TEST", address(underlyingToken), redemptionDelay, owner, 10);
+
+        // then
+        assertEq(fusionFactory.getFusionFactoryIndex(), indexBefore, "Index should not change on reverted clone");
+        assertFalse(fusionFactory.isFusionVault(predictedPlasmaVault), "Reverted clone should not register a vault");
+        assertEq(
+            vm.load(address(fusionFactory), _fusionVaultMappingSlot(predictedPlasmaVault)),
+            bytes32(0),
+            "Raw registry slot should be empty after reverted clone"
+        );
+
+        // and the predicted address is the one a successful clone produces next
+        FusionFactoryLogicLib.FusionInstance memory instance = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+        assertEq(instance.plasmaVault, predictedPlasmaVault, "Predicted PlasmaVault address mismatch");
+        assertTrue(fusionFactory.isFusionVault(predictedPlasmaVault), "Successful clone should register the vault");
+    }
+
+    function testShouldNotRegisterPlasmaVaultWhenCloneRevertsAfterPlasmaVaultDeployment() public {
+        // given
+        uint256 redemptionDelay = 1 seconds;
+        FusionFactoryStorageLib.FactoryAddresses memory currentFactoryAddresses = fusionFactory.getFactoryAddresses();
+        address predictedPlasmaVault = vm.computeCreateAddress(
+            currentFactoryAddresses.plasmaVaultFactory,
+            vm.getNonce(currentFactoryAddresses.plasmaVaultFactory)
+        );
+        uint256 indexBefore = fusionFactory.getFusionFactoryIndex();
+        // RewardsManagerFactory.clone runs after the PlasmaVault has been cloned and initialized
+        vm.mockCallRevert(
+            currentFactoryAddresses.rewardsManagerFactory,
+            abi.encodeWithSelector(RewardsManagerFactory.clone.selector),
+            bytes("REWARDS_MANAGER_CLONE_FAILED")
+        );
+
+        // when
+        vm.expectRevert(bytes("REWARDS_MANAGER_CLONE_FAILED"));
+        fusionFactory.clone("Test Asset", "TEST", address(underlyingToken), redemptionDelay, owner, 0);
+
+        // then
+        assertEq(fusionFactory.getFusionFactoryIndex(), indexBefore, "Index should not change on reverted clone");
+        assertFalse(fusionFactory.isFusionVault(predictedPlasmaVault), "Reverted clone should not register a vault");
+        assertEq(
+            vm.load(address(fusionFactory), _fusionVaultMappingSlot(predictedPlasmaVault)),
+            bytes32(0),
+            "Raw registry slot should be empty after reverted clone"
+        );
+
+        // and the predicted address is the one a successful clone produces next
+        vm.clearMockedCalls();
+        FusionFactoryLogicLib.FusionInstance memory instance = fusionFactory.clone(
+            "Test Asset",
+            "TEST",
+            address(underlyingToken),
+            redemptionDelay,
+            owner,
+            0
+        );
+        assertEq(instance.plasmaVault, predictedPlasmaVault, "Predicted PlasmaVault address mismatch");
+        assertTrue(fusionFactory.isFusionVault(predictedPlasmaVault), "Successful clone should register the vault");
+    }
+
+    function _fusionVaultMappingSlot(address vault_) private pure returns (bytes32) {
+        return keccak256(abi.encode(vault_, FUSION_VAULTS_SLOT));
+    }
+
+    function _encodeFusionInstanceCreatedData(
+        FusionFactoryLogicLib.FusionInstance memory instance_
+    ) private pure returns (bytes memory) {
+        return
+            abi.encode(
+                instance_.index,
+                instance_.version,
+                instance_.assetName,
+                instance_.assetSymbol,
+                instance_.assetDecimals,
+                instance_.underlyingToken,
+                instance_.underlyingTokenSymbol,
+                instance_.underlyingTokenDecimals,
+                instance_.initialOwner,
+                instance_.plasmaVault,
+                instance_.plasmaVaultBase,
+                instance_.feeManager
+            );
+    }
+
+    /// @dev Deploys a second FusionFactory proxy of the same implementation, configured like setUp
+    function _deployConfiguredFusionFactoryProxy() private returns (FusionFactory otherFusionFactory) {
+        bytes memory initData = abi.encodeWithSignature(
+            "initialize(address,(address,address,address,address,address,address,address),address,address,address,address)",
+            owner,
+            factoryAddresses,
+            plasmaVaultBase,
+            priceOracleMiddleware,
+            burnRequestFeeFuse,
+            burnRequestFeeBalanceFuse
+        );
+        otherFusionFactory = FusionFactory(address(new ERC1967Proxy(address(fusionFactoryImplementation), initData)));
+
+        vm.startPrank(owner);
+        otherFusionFactory.grantRole(otherFusionFactory.DAO_FEE_MANAGER_ROLE(), daoFeeManager);
+        otherFusionFactory.grantRole(otherFusionFactory.MAINTENANCE_MANAGER_ROLE(), maintenanceManager);
+        vm.stopPrank();
+
+        FusionFactoryStorageLib.FeePackage[] memory packages = fusionFactory.getDaoFeePackages();
+        vm.startPrank(daoFeeManager);
+        otherFusionFactory.setDaoFeePackages(packages);
+        vm.stopPrank();
+
+        FusionFactoryStorageLib.BaseAddresses memory baseAddresses = fusionFactory.getBaseAddresses();
+        uint256 version = fusionFactory.getFusionFactoryVersion();
+        vm.startPrank(maintenanceManager);
+        otherFusionFactory.updateBaseAddresses(
+            version,
+            baseAddresses.plasmaVaultCoreBase,
+            baseAddresses.accessManagerBase,
+            baseAddresses.priceManagerBase,
+            baseAddresses.withdrawManagerBase,
+            baseAddresses.rewardsManagerBase,
+            baseAddresses.contextManagerBase
+        );
+        vm.stopPrank();
     }
 }

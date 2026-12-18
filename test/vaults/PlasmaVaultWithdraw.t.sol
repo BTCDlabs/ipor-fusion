@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.30;
 
+import {PlasmaVaultCloneLib} from "../test_helpers/PlasmaVaultCloneLib.sol";
 import {Test} from "forge-std/Test.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
-import {PlasmaVault, MarketSubstratesConfig, MarketBalanceFuseConfig, FuseAction, PlasmaVaultInitData} from "../../contracts/vaults/PlasmaVault.sol";
+import {
+    PlasmaVault,
+    MarketSubstratesConfig,
+    MarketBalanceFuseConfig,
+    FuseAction,
+    PlasmaVaultInitData
+} from "../../contracts/vaults/PlasmaVault.sol";
 import {AaveV3SupplyFuse, AaveV3SupplyFuseEnterData} from "../../contracts/fuses/aave_v3/AaveV3SupplyFuse.sol";
 import {AaveV3BalanceFuse} from "../../contracts/fuses/aave_v3/AaveV3BalanceFuse.sol";
 import {CompoundV3BalanceFuse} from "../../contracts/fuses/compound_v3/CompoundV3BalanceFuse.sol";
-import {CompoundV3SupplyFuse, CompoundV3SupplyFuseEnterData} from "../../contracts/fuses/compound_v3/CompoundV3SupplyFuse.sol";
+import {
+    CompoundV3SupplyFuse,
+    CompoundV3SupplyFuseEnterData
+} from "../../contracts/fuses/compound_v3/CompoundV3SupplyFuse.sol";
 import {PlasmaVaultConfigLib} from "../../contracts/libraries/PlasmaVaultConfigLib.sol";
 import {IAavePoolDataProvider} from "../../contracts/fuses/aave_v3/ext/IAavePoolDataProvider.sol";
 import {PriceOracleMiddleware} from "../../contracts/price_oracle/PriceOracleMiddleware.sol";
@@ -444,6 +454,92 @@ contract PlasmaVaultWithdrawTest is Test {
         vm.expectRevert(error);
         vm.prank(userOne);
         plasmaVault.redeem(10e18, userOne, userOne);
+    }
+
+    function testShouldWithdrawImmediatelyWhenOwnerLowersRedemptionDelayToZero() public {
+        //given
+        plasmaVault = _preparePlasmaVaultDai(7 days);
+
+        userOne = address(0x777);
+
+        amount = 100 * 1e18;
+        sharesAmount = 100 * 10 ** plasmaVault.decimals();
+
+        deal(DAI, address(userOne), amount);
+
+        vm.prank(userOne);
+        ERC20(DAI).approve(address(plasmaVault), 3 * amount);
+
+        vm.prank(userOne);
+        plasmaVault.deposit(amount, userOne);
+
+        IporFusionAccessManager accessManager = IporFusionAccessManager(
+            IPlasmaVaultGovernance(address(plasmaVault)).getAccessManagerAddress()
+        );
+
+        bytes memory error = abi.encodeWithSignature("AccountIsLocked(uint256)", block.timestamp + 7 days);
+        vm.expectRevert(error);
+        vm.prank(userOne);
+        plasmaVault.withdraw(amount, userOne, userOne);
+
+        uint256 vaultTotalAssetsBefore = plasmaVault.totalAssets();
+        uint256 userVaultBalanceBefore = plasmaVault.balanceOf(userOne);
+
+        //when - the owner (atomist == address(this) holds OWNER_ROLE) lowers the delay to zero through the
+        //vault's governance entry point, the user withdraws in the same block, without any time passing
+        IPlasmaVaultGovernance(address(plasmaVault)).setRedemptionDelay(0);
+
+        vm.prank(userOne);
+        plasmaVault.withdraw(amount, userOne, userOne);
+
+        //then
+        uint256 vaultTotalAssetsAfter = plasmaVault.totalAssets();
+        uint256 userVaultBalanceAfter = plasmaVault.balanceOf(userOne);
+
+        assertEq(vaultTotalAssetsBefore - amount, vaultTotalAssetsAfter, "vaultTotalAssetsBefore - amount");
+        assertEq(userVaultBalanceBefore - sharesAmount, userVaultBalanceAfter, "userVaultBalanceBefore - amount");
+        assertEq(vaultTotalAssetsAfter, 0);
+    }
+
+    function testShouldLockExistingDepositorWhenOwnerRaisesRedemptionDelay() public {
+        //given
+        plasmaVault = _preparePlasmaVaultDai(0);
+
+        userOne = address(0x777);
+
+        amount = 100 * 1e18;
+
+        deal(DAI, address(userOne), amount);
+
+        vm.prank(userOne);
+        ERC20(DAI).approve(address(plasmaVault), 3 * amount);
+
+        uint256 depositTimestamp = block.timestamp;
+
+        vm.prank(userOne);
+        plasmaVault.deposit(amount, userOne);
+
+        IporFusionAccessManager accessManager = IporFusionAccessManager(
+            IPlasmaVaultGovernance(address(plasmaVault)).getAccessManagerAddress()
+        );
+
+        //when - the owner raises the delay (through the vault) after the deposit was made under a zero delay
+        IPlasmaVaultGovernance(address(plasmaVault)).setRedemptionDelay(10 minutes);
+
+        //then - the lock reaches back to the existing deposit, measured from its own deposit time
+        assertEq(accessManager.getAccountLockTime(userOne), depositTimestamp + 10 minutes);
+
+        bytes memory error = abi.encodeWithSignature("AccountIsLocked(uint256)", depositTimestamp + 10 minutes);
+        vm.expectRevert(error);
+        vm.prank(userOne);
+        plasmaVault.withdraw(amount, userOne, userOne);
+
+        //and - unlocks once the delay elapses from the original deposit
+        vm.warp(depositTimestamp + 10 minutes);
+        vm.prank(userOne);
+        plasmaVault.withdraw(amount, userOne, userOne);
+
+        assertEq(plasmaVault.totalAssets(), 0);
     }
 
     function testShouldNotInstantWithdrawBecauseNoShares() public {
@@ -2021,8 +2117,11 @@ contract PlasmaVaultWithdrawTest is Test {
         uint256 userTwoSharesAmount = plasmaVault.deposit(amount, userTwo);
 
         // Set up withdrawal request and release funds
-        vm.prank(atomist);
+        vm.startPrank(atomist);
         WithdrawManager(withdrawManager).updateWithdrawWindow(1 days);
+        /// @dev IL-9531: requestShares checks the balance on the vault the WithdrawManager is wired to
+        WithdrawManager(withdrawManager).updatePlasmaVaultAddress(address(plasmaVault));
+        vm.stopPrank();
 
         uint256 userOneRequestSharesAmount = userOneSharesAmount / 4;
 
@@ -2129,8 +2228,11 @@ contract PlasmaVaultWithdrawTest is Test {
         uint256 userTwoSharesAmount = plasmaVault.deposit(amount, userTwo);
 
         // Set up withdrawal request and release funds
-        vm.prank(atomist);
+        vm.startPrank(atomist);
         WithdrawManager(withdrawManager).updateWithdrawWindow(1 days);
+        /// @dev IL-9531: requestShares checks the balance on the vault the WithdrawManager is wired to
+        WithdrawManager(withdrawManager).updatePlasmaVaultAddress(address(plasmaVault));
+        vm.stopPrank();
 
         uint256 userOneRequestSharesAmount = userOneSharesAmount / 4;
 
@@ -2194,7 +2296,7 @@ contract PlasmaVaultWithdrawTest is Test {
         MarketBalanceFuseConfig[] memory balanceFuses,
         address withdrawManager
     ) private returns (PlasmaVault plasmaVault) {
-        plasmaVault = new PlasmaVault();
+        plasmaVault = PlasmaVaultCloneLib.newPlasmaVault();
 
         PlasmaVault(plasmaVault).proxyInitialize(
             PlasmaVaultInitData(
@@ -2337,11 +2439,10 @@ contract PlasmaVaultWithdrawTest is Test {
         assertLe(actualShares, previewShares, "ERC4626: withdraw should return <= previewWithdraw");
     }
 
-    /// @notice Test previewWithdraw uses correct additive fee formula: baseShares * (1 + feeRate)
-    /// @dev The fee is ADDED to the shares needed, not divided. The formula is:
-    ///      totalShares = sharesForAssets + feeShares = sharesForAssets * (1 + feeRate)
-    ///      This is because fee is calculated as: feeShares = sharesForAssets * feeRate
-    function testPreviewWithdrawUsesCorrectAdditiveFeeFormula() public {
+    /// @notice Test previewWithdraw uses the gross fee formula: baseShares / (1 - feeRate)
+    /// @dev IL-8751: the fee is a share of the gross shares burned (the same base as redeem), so
+    ///      grossShares = sharesForAssets / (1 - feeRate) and feeShares = grossShares * feeRate
+    function testPreviewWithdrawUsesGrossFeeFormula() public {
         //given
         plasmaVault = _preparePlasmaVaultDai(0);
         uint256 depositAmount = 1000 * 1e18;
@@ -2362,47 +2463,46 @@ contract PlasmaVaultWithdrawTest is Test {
         WithdrawManager(withdrawManager).updateWithdrawFee(fee1Percent);
         uint256 sharesWithFee1Percent = plasmaVault.previewWithdraw(assetsToWithdraw);
 
-        // Correct formula: baseShares * (1 + fee) = baseShares * 1.01
-        uint256 expectedShares1Percent = Math.mulDiv(baseShares, 1e18 + fee1Percent, 1e18, Math.Rounding.Ceil);
+        // Correct formula: baseShares / (1 - fee) = baseShares / 0.99
+        uint256 expectedShares1Percent = Math.mulDiv(baseShares, 1e18, 1e18 - fee1Percent, Math.Rounding.Ceil);
 
         // Allow 1 wei tolerance for rounding
         assertApproxEqAbs(
             sharesWithFee1Percent,
             expectedShares1Percent,
             1,
-            "1% fee: previewWithdraw should use additive formula baseShares * (1 + feeRate)"
+            "1% fee: previewWithdraw should use gross formula baseShares / (1 - feeRate)"
         );
 
-        // Verify the ratio is exactly 1.01
+        // Verify the ratio is 1 / 0.99 = 1.010101...
         uint256 actualRatio1Percent = (sharesWithFee1Percent * 1e18) / baseShares;
-        assertGe(actualRatio1Percent, 1010000000000000000, "1% fee ratio should be >= 1.01");
-        assertLe(actualRatio1Percent, 1010100000000000000, "1% fee ratio should be <= 1.0101 (rounding)");
+        assertGe(actualRatio1Percent, 1010101010101010101, "1% fee ratio should be >= 1/0.99");
+        assertLe(actualRatio1Percent, 1010101010101011000, "1% fee ratio should be <= 1/0.99 (rounding)");
 
         // Test with 10% fee
         uint256 fee10Percent = 1e17; // 10%
         WithdrawManager(withdrawManager).updateWithdrawFee(fee10Percent);
         uint256 sharesWithFee10Percent = plasmaVault.previewWithdraw(assetsToWithdraw);
 
-        // Correct formula: baseShares * 1.1
-        uint256 expectedShares10Percent = Math.mulDiv(baseShares, 1e18 + fee10Percent, 1e18, Math.Rounding.Ceil);
+        // Correct formula: baseShares / 0.9
+        uint256 expectedShares10Percent = Math.mulDiv(baseShares, 1e18, 1e18 - fee10Percent, Math.Rounding.Ceil);
 
         assertApproxEqAbs(
             sharesWithFee10Percent,
             expectedShares10Percent,
             1,
-            "10% fee: previewWithdraw should use additive formula"
+            "10% fee: previewWithdraw should use gross formula"
         );
 
-        // Verify the ratio is exactly 1.1
+        // Verify the ratio is 1 / 0.9 = 1.111...
         uint256 actualRatio10Percent = (sharesWithFee10Percent * 1e18) / baseShares;
-        assertGe(actualRatio10Percent, 1100000000000000000, "10% fee ratio should be >= 1.1");
-        assertLe(actualRatio10Percent, 1100100000000000000, "10% fee ratio should be <= 1.1001 (rounding)");
+        assertGe(actualRatio10Percent, 1111111111111111111, "10% fee ratio should be >= 1/0.9");
+        assertLe(actualRatio10Percent, 1111111111111112000, "10% fee ratio should be <= 1/0.9 (rounding)");
     }
 
     /// @notice Test previewWithdraw and previewRedeem consistency with fee
-    /// @dev With fee: previewWithdraw gives total shares needed (including fee shares),
-    ///      previewRedeem gives assets received after fee deduction.
-    ///      They are NOT algebraic inverses when there's a fee - the fee is "lost" in the roundtrip.
+    /// @dev IL-8751: previewWithdraw and previewRedeem use the same fee base (gross shares), so
+    ///      previewRedeem(previewWithdraw(assets)) returns the requested assets (the fee is not charged twice).
     function testPreviewWithdrawAndPreviewRedeemConsistencyWithFee() public {
         //given
         plasmaVault = _preparePlasmaVaultDai(0);
@@ -2428,35 +2528,20 @@ contract PlasmaVaultWithdrawTest is Test {
         uint256 assetsFromRedeem = plasmaVault.previewRedeem(sharesNeeded);
 
         //then
-        // With the additive formula:
-        // - sharesNeeded = baseShares * (1 + fee) = baseShares * 1.1
-        // - For previewRedeem: effectiveShares = sharesNeeded * (1 - fee) = baseShares * 1.1 * 0.9 = baseShares * 0.99
-        // - So assets from redeem ≈ targetAssets * 0.99
-        // This is expected behavior: the fee causes a loss in roundtrip
-        uint256 expectedAssets = Math.mulDiv(
-            targetAssets,
-            (1e18 + fee) * (1e18 - fee),
-            1e18 * 1e18,
-            Math.Rounding.Floor
-        );
-
-        assertApproxEqRel(
-            assetsFromRedeem,
-            expectedAssets,
-            1e15,
-            "previewRedeem(previewWithdraw(assets)) should follow fee math"
-        );
-
-        // Assets from redeem should be LESS than target due to fee applied twice
-        assertLt(
+        // - sharesNeeded = baseShares / (1 - fee)
+        // - previewRedeem: effectiveShares = sharesNeeded * (1 - fee) = baseShares
+        // - So assets from redeem == targetAssets (up to rounding, never above)
+        assertLe(assetsFromRedeem, targetAssets, "Roundtrip must not pay more than requested");
+        assertApproxEqAbs(
             assetsFromRedeem,
             targetAssets,
-            "With fee, roundtrip should result in less assets (fee applied to both directions)"
+            10,
+            "previewRedeem(previewWithdraw(assets)) should return the requested assets"
         );
     }
 
-    /// @notice Test previewWithdraw handles edge case fees correctly with additive formula
-    function testPreviewWithdrawEdgeCaseFeesAdditiveFormula() public {
+    /// @notice Test previewWithdraw handles edge case fees correctly with the gross formula
+    function testPreviewWithdrawEdgeCaseFeesGrossFormula() public {
         //given
         plasmaVault = _preparePlasmaVaultDai(0);
         uint256 depositAmount = 1000 * 1e18;
@@ -2475,20 +2560,20 @@ contract PlasmaVaultWithdrawTest is Test {
         WithdrawManager(withdrawManager).updateWithdrawFee(fee50Percent);
         uint256 sharesWithFee50Percent = plasmaVault.previewWithdraw(assetsToWithdraw);
 
-        // Correct formula: baseShares * (1 + 0.5) = baseShares * 1.5
-        uint256 expectedShares50Percent = Math.mulDiv(baseShares, 1e18 + fee50Percent, 1e18, Math.Rounding.Ceil);
+        // Correct formula: baseShares / (1 - 0.5) = baseShares * 2
+        uint256 expectedShares50Percent = Math.mulDiv(baseShares, 1e18, 1e18 - fee50Percent, Math.Rounding.Ceil);
 
         assertApproxEqAbs(
             sharesWithFee50Percent,
             expectedShares50Percent,
             1,
-            "50% fee: should require 1.5x shares with additive formula"
+            "50% fee: should require 2x shares with gross formula"
         );
 
-        // Verify the ratio is exactly 1.5x
+        // Verify the ratio is exactly 2x
         uint256 actualRatio = (sharesWithFee50Percent * 1e18) / baseShares;
-        assertGe(actualRatio, 1500000000000000000, "50% fee ratio should be >= 1.5");
-        assertLe(actualRatio, 1500100000000000000, "50% fee ratio should be <= 1.5001 (rounding)");
+        assertGe(actualRatio, 2000000000000000000, "50% fee ratio should be >= 2");
+        assertLe(actualRatio, 2000100000000000000, "50% fee ratio should be <= 2.0001 (rounding)");
 
         // Test very small fee (0.01%)
         uint256 feeSmall = 1e14; // 0.01%

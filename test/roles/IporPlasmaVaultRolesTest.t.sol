@@ -2,7 +2,13 @@
 pragma solidity 0.8.30;
 
 import {Test} from "forge-std/Test.sol";
-import {PlasmaVault, MarketSubstratesConfig, MarketBalanceFuseConfig, PlasmaVaultInitData, FuseAction} from "../../contracts/vaults/PlasmaVault.sol";
+import {
+    PlasmaVault,
+    MarketSubstratesConfig,
+    MarketBalanceFuseConfig,
+    PlasmaVaultInitData,
+    FuseAction
+} from "../../contracts/vaults/PlasmaVault.sol";
 import {PlasmaVaultGovernance} from "../../contracts/vaults/PlasmaVaultGovernance.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {PriceOracleMiddleware} from "../../contracts/price_oracle/PriceOracleMiddleware.sol";
@@ -21,6 +27,7 @@ import {IPlasmaVaultGovernance} from "../../contracts/interfaces/IPlasmaVaultGov
 import {FeeConfigHelper} from "../test_helpers/FeeConfigHelper.sol";
 import {WithdrawManager} from "../../contracts/managers/withdraw/WithdrawManager.sol";
 import {PlasmaVaultConfigurator} from "../utils/PlasmaVaultConfigurator.sol";
+import {PlasmaVaultCloneLib} from "../test_helpers/PlasmaVaultCloneLib.sol";
 
 import {PlasmaVaultAddress} from "../../contracts/vaults/initializers/IporFusionAccessManagerInitializerLibV1.sol";
 
@@ -175,6 +182,18 @@ contract IporPlasmaVaultRolesTest is Test {
         vm.prank(_deployer);
         vm.expectRevert(error);
         _accessManager.updateTargetClosed(address(_plasmaVault), true);
+    }
+
+    function testShouldMapUpdateTargetClosedToGuardianRole() external {
+        // then - guardians (humans and the PlasmaVaultPauser contract alike) pause/unpause through updateTargetClosed
+        assertEq(
+            _accessManager.getTargetFunctionRole(
+                address(_accessManager),
+                IporFusionAccessManager.updateTargetClosed.selector
+            ),
+            Roles.GUARDIAN_ROLE
+        );
+        assertEq(_accessManager.getRoleAdmin(Roles.GUARDIAN_ROLE), Roles.OWNER_ROLE);
     }
 
     function testShouldBeAbleToUpdateTargetClosedByGuardian() external {
@@ -661,7 +680,7 @@ contract IporPlasmaVaultRolesTest is Test {
         balanceFuses[0] = MarketBalanceFuseConfig(IporFusionMarkets.AAVE_V3, address(balanceFuse));
         _accessManager = new IporFusionAccessManager(_deployer, 0);
         _withdrawManager = new WithdrawManager(address(_accessManager));
-        _plasmaVault = new PlasmaVault();
+        _plasmaVault = PlasmaVaultCloneLib.newPlasmaVault();
         PlasmaVault(_plasmaVault).proxyInitialize(
             PlasmaVaultInitData(
                 assetName,

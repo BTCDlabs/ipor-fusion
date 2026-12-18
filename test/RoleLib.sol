@@ -8,6 +8,7 @@ import {PlasmaVault} from "../contracts/vaults/PlasmaVault.sol";
 import {Roles} from "../contracts/libraries/Roles.sol";
 import {FeeManager} from "../contracts/managers/fee/FeeManager.sol";
 import {FeeAccount} from "../contracts/managers/fee/FeeAccount.sol";
+import {IWithdrawManagerReleaseFunds} from "../contracts/managers/withdraw/IWithdrawManagerReleaseFunds.sol";
 import {WithdrawManager} from "../contracts/managers/withdraw/WithdrawManager.sol";
 struct UsersToRoles {
     address superAdmin;
@@ -101,8 +102,9 @@ library RoleLib {
         vm_.prank(usersWithRoles_.superAdmin);
         accessManager_.grantRole(Roles.TECH_PLASMA_VAULT_ROLE, plasmaVault_, 0);
 
-        bytes4[] memory performanceFeeSig = new bytes4[](1);
+        bytes4[] memory performanceFeeSig = new bytes4[](2);
         performanceFeeSig[0] = PlasmaVaultGovernance.configurePerformanceFee.selector;
+        performanceFeeSig[1] = PlasmaVault.realizePerformanceFee.selector;
 
         vm_.prank(usersWithRoles_.superAdmin);
         accessManager_.setTargetFunctionRole(plasmaVault_, performanceFeeSig, Roles.TECH_PERFORMANCE_FEE_MANAGER_ROLE);
@@ -183,11 +185,13 @@ library RoleLib {
         address plasmaVault_,
         IporFusionAccessManager accessManager_
     ) private {
-        bytes4[] memory plasmaVaultRoles = new bytes4[](4);
+        bytes4[] memory plasmaVaultRoles = new bytes4[](6);
         plasmaVaultRoles[0] = IporFusionAccessManager.convertToPublicVault.selector;
         plasmaVaultRoles[1] = IporFusionAccessManager.enableTransferShares.selector;
         plasmaVaultRoles[2] = IporFusionAccessManager.setMinimalExecutionDelaysForRoles.selector;
         plasmaVaultRoles[3] = IporFusionAccessManager.canCallAndUpdate.selector;
+        plasmaVaultRoles[4] = IporFusionAccessManager.setRedemptionDelay.selector;
+        plasmaVaultRoles[5] = IporFusionAccessManager.setRedemptionDelayExemption.selector;
 
         vm_.prank(usersWithRoles_.superAdmin);
         accessManager_.setTargetFunctionRole(address(accessManager_), plasmaVaultRoles, Roles.TECH_PLASMA_VAULT_ROLE);
@@ -198,8 +202,10 @@ library RoleLib {
         vm_.prank(usersWithRoles_.superAdmin);
         accessManager_.setTargetFunctionRole(address(accessManager_), guardianSig, Roles.GUARDIAN_ROLE);
 
-        bytes4[] memory ownerSig = new bytes4[](1);
+        bytes4[] memory ownerSig = new bytes4[](3);
         ownerSig[0] = PlasmaVaultGovernance.setMinimalExecutionDelaysForRoles.selector;
+        ownerSig[1] = PlasmaVaultGovernance.setRedemptionDelay.selector;
+        ownerSig[2] = PlasmaVaultGovernance.setRedemptionDelayExemption.selector;
 
         vm_.prank(usersWithRoles_.superAdmin);
         accessManager_.setTargetFunctionRole(plasmaVault_, ownerSig, Roles.OWNER_ROLE);
@@ -241,8 +247,10 @@ library RoleLib {
         withdrawManagerSig[0] = WithdrawManager.canWithdrawFromUnallocated.selector;
         withdrawManagerSig[1] = WithdrawManager.canWithdrawFromRequest.selector;
 
-        bytes4[] memory alphaRoleSig = new bytes4[](1);
-        alphaRoleSig[0] = WithdrawManager.releaseFunds.selector;
+        bytes4[] memory alphaRoleSig = new bytes4[](2);
+        // The legacy selector is named explicitly: `WithdrawManager.releaseFunds.selector` is ambiguous (IL-9653)
+        alphaRoleSig[0] = bytes4(keccak256("releaseFunds(uint256,uint256)"));
+        alphaRoleSig[1] = IWithdrawManagerReleaseFunds.releaseFunds.selector;
 
         vm_.startPrank(usersWithRoles_.superAdmin);
         accessManager_.setTargetFunctionRole(withdrawManager_, withdrawManagerSig, Roles.TECH_PLASMA_VAULT_ROLE);

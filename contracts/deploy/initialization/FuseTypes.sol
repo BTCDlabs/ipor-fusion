@@ -321,8 +321,53 @@ library FuseTypes {
     uint16 public constant ERC4626_MARKET_14_SUPPLY_FUSE_ID = 105;
     string public constant ERC4626_MARKET_14_SUPPLY_FUSE_NAME = "ERC4626_MARKET_14_SUPPLY_FUSE";
 
+    uint16 public constant COMPOUND_V3_USDC_BORROW_FUSE_ID = 106;
+    string public constant COMPOUND_V3_USDC_BORROW_FUSE_NAME = "COMPOUND_V3_USDC_BORROW_FUSE";
+
+    uint16 public constant COMPOUND_V3_USDC_WITH_PRICE_ORACLE_BALANCE_FUSE_ID = 107;
+    string public constant COMPOUND_V3_USDC_WITH_PRICE_ORACLE_BALANCE_FUSE_NAME =
+        "COMPOUND_V3_USDC_WITH_PRICE_ORACLE_BALANCE_FUSE";
+
+    uint16 public constant HYPERCORE_DEPOSIT_FUSE_ID = 108;
+    string public constant HYPERCORE_DEPOSIT_FUSE_NAME = "HyperCoreDepositFuse";
+
+    uint16 public constant HYPERCORE_MARGIN_FUSE_ID = 109;
+    string public constant HYPERCORE_MARGIN_FUSE_NAME = "HyperCoreMarginFuse";
+
+    uint16 public constant HYPERCORE_SEND_FUSE_ID = 110;
+    string public constant HYPERCORE_SEND_FUSE_NAME = "HyperCoreSendFuse";
+
+    uint16 public constant HYPERCORE_ORDER_FUSE_ID = 111;
+    string public constant HYPERCORE_ORDER_FUSE_NAME = "HyperCoreOrderFuse";
+
+    uint16 public constant HYPERCORE_CANCEL_FUSE_ID = 112;
+    string public constant HYPERCORE_CANCEL_FUSE_NAME = "HyperCoreCancelFuse";
+
+    uint16 public constant HYPERCORE_BUILDER_FEE_FUSE_ID = 113;
+    string public constant HYPERCORE_BUILDER_FEE_FUSE_NAME = "HyperCoreBuilderFeeFuse";
+
+    uint16 public constant HYPERCORE_BALANCE_FUSE_ID = 114;
+    string public constant HYPERCORE_BALANCE_FUSE_NAME = "HyperCoreBalanceFuse";
+
+    // Fuse id 115 is reserved: it was HyperCoreSettlementFuse (removed in IL-8543) and must not be reused.
+
+    uint16 public constant HYPERCORE_MULTI_MARKET_ORDER_FUSE_ID = 116;
+    string public constant HYPERCORE_MULTI_MARKET_ORDER_FUSE_NAME = "HyperCoreMultiMarketOrderFuse";
+
+    uint16 public constant HYPERCORE_SPOT_ORDER_FUSE_ID = 117;
+    string public constant HYPERCORE_SPOT_ORDER_FUSE_NAME = "HyperCoreSpotOrderFuse";
+
+    uint16 public constant HYPERCORE_ACCOUNT_MODE_FUSE_ID = 118;
+    string public constant HYPERCORE_ACCOUNT_MODE_FUSE_NAME = "HyperCoreAccountModeFuse";
+
+    uint16 public constant HYPERCORE_HYPE_BRIDGE_FUSE_ID = 119;
+    string public constant HYPERCORE_HYPE_BRIDGE_FUSE_NAME = "HyperCoreHypeBridgeFuse";
+
+    uint16 public constant HYPERCORE_HYPE_BRIDGE_CREATE_FUSE_ID = 120;
+    string public constant HYPERCORE_HYPE_BRIDGE_CREATE_FUSE_NAME = "HyperCoreHypeBridgeCreateFuse";
+
     function getAllFuseIds() internal pure returns (uint16[] memory) {
-        uint16[] memory fuseIds = new uint16[](105);
+        uint16[] memory fuseIds = new uint16[](119);
         fuseIds[0] = AAVE_V2_BALANCE_FUSE_ID;
         fuseIds[1] = AAVE_V2_SUPPLY_FUSE_ID;
         fuseIds[2] = AAVE_V3_BALANCE_FUSE_ID;
@@ -428,11 +473,25 @@ library FuseTypes {
         fuseIds[102] = ERC4626_MARKET_12_SUPPLY_FUSE_ID;
         fuseIds[103] = ERC4626_MARKET_13_SUPPLY_FUSE_ID;
         fuseIds[104] = ERC4626_MARKET_14_SUPPLY_FUSE_ID;
+        fuseIds[105] = COMPOUND_V3_USDC_BORROW_FUSE_ID;
+        fuseIds[106] = COMPOUND_V3_USDC_WITH_PRICE_ORACLE_BALANCE_FUSE_ID;
+        fuseIds[107] = HYPERCORE_DEPOSIT_FUSE_ID;
+        fuseIds[108] = HYPERCORE_MARGIN_FUSE_ID;
+        fuseIds[109] = HYPERCORE_SEND_FUSE_ID;
+        fuseIds[110] = HYPERCORE_ORDER_FUSE_ID;
+        fuseIds[111] = HYPERCORE_CANCEL_FUSE_ID;
+        fuseIds[112] = HYPERCORE_BUILDER_FEE_FUSE_ID;
+        fuseIds[113] = HYPERCORE_BALANCE_FUSE_ID;
+        fuseIds[114] = HYPERCORE_MULTI_MARKET_ORDER_FUSE_ID;
+        fuseIds[115] = HYPERCORE_SPOT_ORDER_FUSE_ID;
+        fuseIds[116] = HYPERCORE_ACCOUNT_MODE_FUSE_ID;
+        fuseIds[117] = HYPERCORE_HYPE_BRIDGE_FUSE_ID;
+        fuseIds[118] = HYPERCORE_HYPE_BRIDGE_CREATE_FUSE_ID;
         return fuseIds;
     }
 
     function getAllFuseNames() internal pure returns (string[] memory) {
-        string[] memory fuseNames = new string[](105);
+        string[] memory fuseNames = new string[](119);
         fuseNames[0] = AAVE_V2_BALANCE_FUSE_NAME;
         fuseNames[1] = AAVE_V2_SUPPLY_FUSE_NAME;
         fuseNames[2] = AAVE_V3_BALANCE_FUSE_NAME;
@@ -538,6 +597,20 @@ library FuseTypes {
         fuseNames[102] = ERC4626_MARKET_12_SUPPLY_FUSE_NAME;
         fuseNames[103] = ERC4626_MARKET_13_SUPPLY_FUSE_NAME;
         fuseNames[104] = ERC4626_MARKET_14_SUPPLY_FUSE_NAME;
+        fuseNames[105] = COMPOUND_V3_USDC_BORROW_FUSE_NAME;
+        fuseNames[106] = COMPOUND_V3_USDC_WITH_PRICE_ORACLE_BALANCE_FUSE_NAME;
+        fuseNames[107] = HYPERCORE_DEPOSIT_FUSE_NAME;
+        fuseNames[108] = HYPERCORE_MARGIN_FUSE_NAME;
+        fuseNames[109] = HYPERCORE_SEND_FUSE_NAME;
+        fuseNames[110] = HYPERCORE_ORDER_FUSE_NAME;
+        fuseNames[111] = HYPERCORE_CANCEL_FUSE_NAME;
+        fuseNames[112] = HYPERCORE_BUILDER_FEE_FUSE_NAME;
+        fuseNames[113] = HYPERCORE_BALANCE_FUSE_NAME;
+        fuseNames[114] = HYPERCORE_MULTI_MARKET_ORDER_FUSE_NAME;
+        fuseNames[115] = HYPERCORE_SPOT_ORDER_FUSE_NAME;
+        fuseNames[116] = HYPERCORE_ACCOUNT_MODE_FUSE_NAME;
+        fuseNames[117] = HYPERCORE_HYPE_BRIDGE_FUSE_NAME;
+        fuseNames[118] = HYPERCORE_HYPE_BRIDGE_CREATE_FUSE_NAME;
         return fuseNames;
     }
 }

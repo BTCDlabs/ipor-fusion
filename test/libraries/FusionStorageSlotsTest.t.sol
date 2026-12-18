@@ -20,10 +20,23 @@ contract FusionStorageSlotsTest is Test {
     // IporFusionAccessManagersStorageLib
     // ============================================
 
-    function testAccessManager_RedemptionLocksSlot() public pure {
-        bytes32 expected = _computeSlot("io.ipor.managers.access.RedemptionLocks");
-        bytes32 actual = 0x5e07febb5bd598f6b55406c9bf939d497fd39a2dbc2b5891f20f6640c3f32500;
-        assertEq(actual, expected, "REDEMPTION_LOCKS mismatch");
+    function testAccessManager_RedemptionLockStartTimesSlot() public pure {
+        bytes32 expected = _computeSlot("io.ipor.managers.access.RedemptionLockStartTimes");
+        bytes32 actual = 0x83e7bafd2a5059a7a3f8f00883c599ce24355cc422725b4bf7e796d03c954a00;
+        assertEq(actual, expected, "REDEMPTION_LOCK_START_TIMES mismatch");
+    }
+
+    function testAccessManager_RedemptionDelaySlot() public pure {
+        bytes32 expected = _computeSlot("io.ipor.managers.access.RedemptionDelay");
+        bytes32 actual = 0x145eef5574c3cce4d2653445e6a5a4d0b02eafca2d8fced992bac1eca819d500;
+        assertEq(actual, expected, "REDEMPTION_DELAY mismatch");
+    }
+
+    function testAccessManager_RedemptionDelayExemptionsSlot() public pure {
+        bytes32 expected = _computeSlot("io.ipor.managers.access.RedemptionDelayExemptions");
+        // REDEMPTION_DELAY_EXEMPTIONS in IporFusionAccessManagersStorageLib
+        bytes32 actual = 0xc907ff1647cc23a1ed16a70292ca2dd8b68ec279b648a0a2e9599d2834e88f00;
+        assertEq(actual, expected, "REDEMPTION_DELAY_EXEMPTIONS mismatch");
     }
 
     function testAccessManager_MinimalExecutionDelayForRoleSlot() public pure {
@@ -173,6 +186,13 @@ contract FusionStorageSlotsTest is Test {
         bytes32 expected = _computeSlot("io.ipor.context.client.sender.storage");
         bytes32 actual = 0x68262fe08792a71a690eb5eb2de15df1b0f463dd786bf92bdbd5f0f0d1ae8b00;
         assertEq(actual, expected, "CONTEXT_SENDER_STORAGE_SLOT mismatch");
+    }
+
+    /// @dev Transient slot (TSTORE/TLOAD only) of the context setter, IL-9533
+    function testContextClient_SetterTransientSlot() public pure {
+        bytes32 expected = _computeSlot("io.ipor.context.client.setter.transient");
+        bytes32 actual = 0x32da880bae19f8deb5d12b6b7797c7d78f9aeaf8a96898db43e4901c904c3a00;
+        assertEq(actual, expected, "CONTEXT_SETTER_TRANSIENT_SLOT mismatch");
     }
 
     // ============================================
@@ -340,6 +360,12 @@ contract FusionStorageSlotsTest is Test {
         assertEq(actual, expected, "PLASMA_VAULT_CORE_BASE_ADDRESS mismatch");
     }
 
+    function testFactory_FusionVaultsSlot() public pure {
+        bytes32 expected = _computeSlot("io.ipor.fusion.factory.FusionVaults");
+        bytes32 actual = 0xd8f986f99805409cbb90b99bdf93bd9819d8b8f9dd5c2456ffaf840ff9eb8900;
+        assertEq(actual, expected, "FUSION_VAULTS_STORAGE_SLOT mismatch");
+    }
+
     // ============================================
     // FuseStorageLib
     // ============================================
@@ -406,5 +432,15 @@ contract FusionStorageSlotsTest is Test {
         bytes32 expected = _computeSlot("io.ipor.tac.StakingDelegator");
         bytes32 actual = 0x2c7f2e6443b388f1a6df5abedafcea539a6d91285825504444df1286873de000;
         assertEq(actual, expected, "TAC_STAKING_DELEGATOR_SLOT mismatch");
+    }
+
+    // ============================================
+    // VaultRoleRegistryStorageLib
+    // ============================================
+
+    function testVaultRoleRegistry_StorageSlot() public pure {
+        bytes32 expected = _computeSlot("io.ipor.vaultRoleRegistry.Storage");
+        bytes32 actual = 0x5ea9c53d8dbbe442286aa23917d66e3ded631a7f9848e3b653994ce3000c9e00;
+        assertEq(actual, expected, "VaultRoleRegistryStorageLib.STORAGE_SLOT mismatch");
     }
 }

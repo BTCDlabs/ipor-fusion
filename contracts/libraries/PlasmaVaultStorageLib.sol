@@ -722,6 +722,23 @@ library PlasmaVaultStorageLib {
     bytes32 private constant WITHDRAW_MANAGER = 0x465d2ff0062318fe6f4c7e9ac78cfcd70bc86a1d992722875ef83a9770513100;
 
     /**
+     * @dev Legacy storage slot for withdraw manager — pre-IL-6952 deployments.
+     * @notice Used as fallback when the corrected slot `WITHDRAW_MANAGER` returns address(0).
+     *
+     * Value differs from `CALLBACK_HANDLER` only in the last byte (`0x11` vs `0x00`) —
+     * both originate from the same `keccak256` preimage where the legacy slot was not
+     * masked by `& ~bytes32(uint256(0xff))` per ERC-7201. The value below is the raw
+     * constant that was deployed on legacy PlasmaVaults (e.g. Clearstar vault) and is
+     * pinned by `PlasmaVaultStorageLibSlotTest.testWithdrawManagerLegacySlot_pinsDeployedStateValue`.
+     *
+     * NEVER change this constant — it is a deployed-state value, not a recomputable slot.
+     *
+     * Tracked in IL-7407.
+     */
+    bytes32 private constant WITHDRAW_MANAGER_LEGACY_SLOT =
+        0xb37e8684757599da669b8aea811ee2b3693b2582d2c730fab3f4965fa2ec3e11;
+
+    /**
      * @dev Storage slot for plasma vault base address. Computed as:
      * keccak256(abi.encode(uint256(keccak256("io.ipor.fusion.PlasmaVaultBase")) - 1)) & ~bytes32(uint256(0xff))
      */
@@ -742,6 +759,20 @@ library PlasmaVaultStorageLib {
      */
     bytes32 private constant PLASMA_VAULT_VOTES_PLUGIN_SLOT =
         0x9a54c2c1797818ee85d1850742208f80368867ad13d3e45052e701201fa4af00;
+
+    /**
+     * @dev Storage slot for the management fee accrued but not yet minted. Computed as:
+     * keccak256(abi.encode(uint256(keccak256("io.ipor.fusion.PendingManagementFee")) - 1)) & ~bytes32(uint256(0xff))
+     * @notice Holds the management fee in underlying that rounded to zero shares, so the fee clock can advance
+     */
+    bytes32 private constant PENDING_MANAGEMENT_FEE_SLOT =
+        0x612d50d27ffbb749a9804ec5bba7933bff2377ff69afba55e14b5cf7180bff00;
+
+    /**
+     * @dev Storage slot for the backed size of WithdrawManager requests (IL-9531). Computed as:
+     * keccak256(abi.encode(uint256(keccak256("io.ipor.fusion.RequestCaps")) - 1)) & ~bytes32(uint256(0xff))
+     */
+    bytes32 private constant REQUEST_CAPS_SLOT = 0xebbb2050971f21db5042539f8a5d2aa5ae17e8d2f857abd9e158a73e07cc2200;
 
     /**
      * @notice Maps callback signatures to their handler contracts
@@ -1001,6 +1032,18 @@ library PlasmaVaultStorageLib {
         address manager;
     }
 
+    /**
+     * @notice Upper bound on what each account's WithdrawManager request can redeem: the lowest balance since the
+     * last request, never above that request (IL-9531)
+     * @dev Written by the WithdrawManager in requestShares (PlasmaVault.setRequestCap), lowered in
+     * PlasmaVaultBase._update by every debit that leaves the account below it, never raised by a credit, not cleared
+     * when the request is used up. Read by the WithdrawManager in canWithdrawFromRequest (PlasmaVault.getRequestCap)
+     * @custom:storage-location erc7201:io.ipor.fusion.RequestCaps
+     */
+    struct RequestCaps {
+        mapping(address account => uint256 shares) caps;
+    }
+
     function getERC4626Storage() internal pure returns (ERC4626Storage storage $) {
         assembly {
             $.slot := ERC4626_STORAGE_LOCATION
@@ -1131,6 +1174,33 @@ library PlasmaVaultStorageLib {
         }
     }
 
+    function getRequestCaps() internal pure returns (RequestCaps storage requestCaps) {
+        assembly {
+            requestCaps.slot := REQUEST_CAPS_SLOT
+        }
+    }
+
+    /// @notice Reads withdraw-manager address with legacy-slot fallback (IL-7407).
+    /// @dev Returns the value of the corrected `WITHDRAW_MANAGER` slot (IL-6952).
+    ///      If that slot is `address(0)`, falls back to the legacy slot
+    ///      `WITHDRAW_MANAGER_LEGACY_SLOT` used by pre-IL-6952 PlasmaVault deployments.
+    ///      Returns `address(0)` when neither slot is populated.
+    ///
+    ///      Intended exclusively for fuses that must run unchanged against both the
+    ///      new and old PlasmaVault storage layouts (RequestFeeRefundFuse,
+    ///      BurnRequestFeeFuse). The crosschain dispatchers' `plasmaVaultWithdrawManager()` readers (executed
+    ///      inside a REMOTE vault via UniversalReader, IL-8608) and `PlasmaVaultRequestSharesFuse.getWithdrawManager()`
+    ///      (executed inside the target vault via UniversalReader, IL-9424) are the sanctioned exceptions.
+    ///      All other new code MUST keep using `getWithdrawManager().manager`.
+    function getWithdrawManagerAddressWithLegacyFallback() internal view returns (address withdrawManager) {
+        withdrawManager = getWithdrawManager().manager;
+        if (withdrawManager == address(0)) {
+            assembly ("memory-safe") {
+                withdrawManager := sload(WITHDRAW_MANAGER_LEGACY_SLOT)
+            }
+        }
+    }
+
     /// @notice Gets the plasma vault base address from storage
     /// @return The address of the plasma vault base contract
     function getPlasmaVaultBase() internal view returns (address) {
@@ -1182,6 +1252,24 @@ library PlasmaVaultStorageLib {
     function setPlasmaVaultVotesPlugin(address votesPlugin_) internal {
         assembly {
             sstore(PLASMA_VAULT_VOTES_PLUGIN_SLOT, votesPlugin_)
+        }
+    }
+
+    /// @notice Gets the management fee accrued but not yet minted
+    /// @return The pending management fee in underlying token decimals
+    function getPendingManagementFee() internal view returns (uint256) {
+        uint256 pendingFee;
+        assembly {
+            pendingFee := sload(PENDING_MANAGEMENT_FEE_SLOT)
+        }
+        return pendingFee;
+    }
+
+    /// @notice Sets the management fee accrued but not yet minted
+    /// @param pendingFee_ The pending management fee in underlying token decimals
+    function setPendingManagementFee(uint256 pendingFee_) internal {
+        assembly {
+            sstore(PENDING_MANAGEMENT_FEE_SLOT, pendingFee_)
         }
     }
 }

@@ -22,6 +22,7 @@ import {UniversalTokenSwapperEthFuseNoSlippage, UniversalTokenSwapperEthEnterDat
 import {FeeConfigHelper} from "../../test_helpers/FeeConfigHelper.sol";
 import {WithdrawManager} from "../../../contracts/managers/withdraw/WithdrawManager.sol";
 import {PlasmaVaultConfigurator} from "../../utils/PlasmaVaultConfigurator.sol";
+import {PlasmaVaultCloneLib} from "../../test_helpers/PlasmaVaultCloneLib.sol";
 
 contract UniversalSwapEthNoSlippageFuseTest is Test {
     using SafeERC20 for ERC20;
@@ -87,7 +88,7 @@ contract UniversalSwapEthNoSlippageFuseTest is Test {
         // plasma vault
         _accessManager = _createAccessManager();
         _withdrawManager = _createWithdrawManager();
-        _plasmaVault = address(new PlasmaVault());
+        _plasmaVault = address(PlasmaVaultCloneLib.newPlasmaVault());
         PlasmaVault(_plasmaVault).proxyInitialize(
             PlasmaVaultInitData(
                 "TEST PLASMA VAULT",
@@ -901,7 +902,8 @@ contract UniversalSwapEthNoSlippageFuseTest is Test {
         marketConfigs_ = new MarketSubstratesConfig[](1);
 
         // NoSlippage fuse uses isSubstrateAsAssetGranted which expects plain address-encoded substrates
-        bytes32[] memory universalSwapSubstrates = new bytes32[](16);
+        // IL-9642: grants reject duplicates, so the fixture keeps a single bytes32(0) entry.
+        bytes32[] memory universalSwapSubstrates = new bytes32[](14);
         universalSwapSubstrates[0] = bytes32(uint256(uint160(USDC)));
         universalSwapSubstrates[1] = bytes32(uint256(uint160(USDT)));
         universalSwapSubstrates[2] = bytes32(uint256(uint160(DAI)));
@@ -916,8 +918,6 @@ contract UniversalSwapEthNoSlippageFuseTest is Test {
         universalSwapSubstrates[11] = bytes32(uint256(uint160(FRAX_ETHER_MINTER_V2_ADDRESS)));
         universalSwapSubstrates[12] = bytes32(uint256(uint160(ROCKET_DEPOSIT_POOL_ADDRESS)));
         universalSwapSubstrates[13] = bytes32(0);
-        universalSwapSubstrates[14] = bytes32(0);
-        universalSwapSubstrates[15] = bytes32(0);
 
         marketConfigs_[0] = MarketSubstratesConfig(IporFusionMarkets.UNIVERSAL_TOKEN_SWAPPER, universalSwapSubstrates);
     }

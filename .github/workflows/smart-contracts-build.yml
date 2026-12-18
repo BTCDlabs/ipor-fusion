@@ -13,12 +13,26 @@ on:
                 required: true
             INK_PROVIDER_URL:
                 required: true
+            SEPOLIA_PROVIDER_URL:
+                required: true
+            HOODI_PROVIDER_URL:
+                required: true
+            HYPEREVM_PROVIDER_URL:
+                required: true
+            BSC_PROVIDER_URL:
+                required: true
 
         inputs:
             node-version:
                 description: "Node.js version"
                 type: string
-                default: 20.17.0
+                default: 26.13.1
+                required: false
+
+            foundry-version:
+                description: "Foundry version"
+                type: string
+                default: v1.10.1
                 required: false
 
             build-enabled:
@@ -80,37 +94,55 @@ jobs:
         steps:
             - name: Checkout
               if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
-              # from tag: v4.2.2
-              uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+              # from tag: v7.0.1
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
               with:
                   submodules: recursive
 
             - name: Checkout merged PR
               if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
-              # from tag: v4.2.2
-              uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+              # from tag: v7.0.1
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
               with:
                   submodules: recursive
                   ref: refs/pull/${{ github.event.pull_request.number }}/merge
 
             - name: Setup Node.js
-              # from tag: v4.2.0
-              uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a
+              # from tag: v7.1.0
+              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
               with:
                   node-version: ${{ inputs.node-version }}
 
             - name: Setup node_modules cache
-              # from tag: v4.2.2
-              uses: actions/cache@d4323d4df104b026a6aa633fdb11d772146be0bf
+              # from tag: v6.1.0
+              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
               with:
                   path: "**/node_modules"
                   key: ${{ runner.os }}-modules-${{ hashFiles('**/package-lock.json') }}
 
             - name: Setup Foundry
-              # from tag: v1.7.0
-              uses: foundry-rs/foundry-toolchain@8789b3e21e6c11b2697f5eb56eddae542f746c10
+              # from tag: v1.9.2
+              uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf
               with:
-                  version: stable
+                  version: ${{ inputs.foundry-version }}
+                  # The RPC cache is handled by the explicit restore/save steps below
+                  cache: false
+
+            - name: Restore Foundry RPC cache
+              if: inputs.test-enabled
+              id: foundry-rpc-cache
+              # The forge version is part of the key: forge 1.9.0 does not read the RPC
+              # cache that 1.10.x writes, so a restore across versions starts cold.
+              # The hash covers the Solidity sources and tests because the fork blocks
+              # live in the tests: a new entry appears only when the needed fork data
+              # can change, and a re-run of the same code is an exact hit that saves nothing.
+              # from tag: v6.1.0
+              uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+              with:
+                  path: ~/.foundry/cache/rpc
+                  key: ${{ runner.os }}-foundry-rpc-${{ inputs.foundry-version }}-${{ hashFiles('contracts/**/*.sol', 'test/**/*.sol') }}
+                  restore-keys: |
+                      ${{ runner.os }}-foundry-rpc-${{ inputs.foundry-version }}-
 
             - name: Install
               run: npm install
@@ -136,15 +168,101 @@ jobs:
                   BASE_PROVIDER_URL: ${{ secrets.BASE_PROVIDER_URL }}
                   TAC_PROVIDER_URL: ${{ secrets.TAC_PROVIDER_URL }}
                   INK_PROVIDER_URL: ${{ secrets.INK_PROVIDER_URL }}
+                  SEPOLIA_PROVIDER_URL: ${{ secrets.SEPOLIA_PROVIDER_URL }}
+                  HOODI_PROVIDER_URL: ${{ secrets.HOODI_PROVIDER_URL }}
+                  HYPEREVM_PROVIDER_URL: ${{ secrets.HYPEREVM_PROVIDER_URL }}
+                  BSC_PROVIDER_URL: ${{ secrets.BSC_PROVIDER_URL }}
               run: |
-                  forge test ${{ inputs.test-options }} -vvv --ffi
+                  forge test ${{ inputs.test-options }} -vvv
               id: test
 
-            - name: Solhit
+            - name: Save Foundry RPC cache
+              # always(): keep the fork data fetched by a failed test run, so the re-run does not hit RPC nodes again.
+              # Push only: this workflow is called by ci.yml under pull_request_target, where GitHub issues
+              # read-only cache tokens and ci.yml sets cache-mode: read; cd.yml runs on main and develop write the cache.
+              if: always() && inputs.test-enabled && github.event_name == 'push' && steps.foundry-rpc-cache.outputs.cache-hit != 'true'
+              # from tag: v6.1.0
+              uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+              with:
+                  path: ~/.foundry/cache/rpc
+                  key: ${{ steps.foundry-rpc-cache.outputs.cache-primary-key }}
+
+    solhint:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+
+        steps:
+            - name: Checkout
+              if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+              # from tag: v7.0.1
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                  submodules: recursive
+
+            - name: Checkout merged PR
+              if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+              # from tag: v7.0.1
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                  submodules: recursive
+                  ref: refs/pull/${{ github.event.pull_request.number }}/merge
+
+            - name: Setup Node.js
+              # from tag: v7.1.0
+              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+              with:
+                  node-version: ${{ inputs.node-version }}
+
+            - name: Setup node_modules cache
+              # from tag: v6.1.0
+              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+              with:
+                  path: "**/node_modules"
+                  key: ${{ runner.os }}-modules-${{ hashFiles('**/package-lock.json') }}
+
+            - name: Install
+              run: npm install
+
+            - name: Solhint
               if: inputs.solhint-enabled
               run: |
                   npm run solhint:all
               id: solhint
+
+    prettier:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+
+        steps:
+            - name: Checkout
+              if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+              # from tag: v7.0.1
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+            - name: Checkout merged PR
+              if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+              # from tag: v7.0.1
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                  ref: refs/pull/${{ github.event.pull_request.number }}/merge
+
+            - name: Setup Node.js
+              # from tag: v7.1.0
+              uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+              with:
+                  node-version: ${{ inputs.node-version }}
+
+            - name: Setup node_modules cache
+              # from tag: v6.1.0
+              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+              with:
+                  path: "**/node_modules"
+                  key: ${{ runner.os }}-modules-${{ hashFiles('**/package-lock.json') }}
+
+            - name: Install
+              run: npm install
 
             - name: Prettier
               if: inputs.prettier-enabled

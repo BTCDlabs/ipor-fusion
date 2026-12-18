@@ -8,6 +8,7 @@ import {FusionFactoryLogicLib} from "./lib/FusionFactoryLogicLib.sol";
 import {FusionFactoryLib} from "./lib/FusionFactoryLib.sol";
 
 import {FusionFactoryAccessControl} from "./FusionFactoryAccessControl.sol";
+import {PlasmaVaultLib} from "../libraries/PlasmaVaultLib.sol";
 
 /// @title FusionFactory
 /// @notice Factory contract for creating and managing Fusion Managers
@@ -47,9 +48,6 @@ contract FusionFactory is UUPSUpgradeable, FusionFactoryAccessControl {
         address updatedBy
     );
     event BusinessClientFeePackagesRemoved(address indexed client, address removedBy);
-
-    /// @notice Maximum fee value in basis points (100% = 10_000)
-    uint256 private constant MAX_FEE_BASIS_POINTS = 10_000;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -142,9 +140,59 @@ contract FusionFactory is UUPSUpgradeable, FusionFactoryAccessControl {
             );
     }
 
+    /// @notice Same as `clone`, but reverts unless the DAO fee package at `daoFeePackageIndex_` equals `expectedFeePackage_`
+    /// @param expectedFeePackage_ Fee package (management fee, performance fee, recipient) the caller read and agreed to
+    /// @dev Reverts with FusionFactoryLogicLib.DaoFeePackageMismatch when the packages were replaced after the caller read them
+    function cloneWithExpectedFees(
+        string memory assetName_,
+        string memory assetSymbol_,
+        address underlyingToken_,
+        uint256 redemptionDelayInSeconds_,
+        address owner_,
+        uint256 daoFeePackageIndex_,
+        FusionFactoryStorageLib.FeePackage calldata expectedFeePackage_
+    ) external returns (FusionFactoryLogicLib.FusionInstance memory) {
+        return
+            FusionFactoryLib.cloneWithExpectedFees(
+                assetName_,
+                assetSymbol_,
+                underlyingToken_,
+                redemptionDelayInSeconds_,
+                owner_,
+                false,
+                daoFeePackageIndex_,
+                expectedFeePackage_
+            );
+    }
+
+    /// @notice Same as `cloneSupervised`, but reverts unless the DAO fee package at `daoFeePackageIndex_` equals `expectedFeePackage_`
+    /// @dev Only callable by MAINTENANCE_MANAGER_ROLE
+    function cloneSupervisedWithExpectedFees(
+        string memory assetName_,
+        string memory assetSymbol_,
+        address underlyingToken_,
+        uint256 redemptionDelayInSeconds_,
+        address owner_,
+        uint256 daoFeePackageIndex_,
+        FusionFactoryStorageLib.FeePackage calldata expectedFeePackage_
+    ) external onlyRole(MAINTENANCE_MANAGER_ROLE) returns (FusionFactoryLogicLib.FusionInstance memory) {
+        return
+            FusionFactoryLib.cloneWithExpectedFees(
+                assetName_,
+                assetSymbol_,
+                underlyingToken_,
+                redemptionDelayInSeconds_,
+                owner_,
+                true,
+                daoFeePackageIndex_,
+                expectedFeePackage_
+            );
+    }
+
     /// @notice Sets the DAO fee packages array (replaces entire array)
     /// @param packages_ Array of DAO fee packages to set
-    /// @dev Each package must have valid fees (<=MAX_FEE_BASIS_POINTS) and non-zero recipient
+    /// @dev Each package must have managementFee <= PlasmaVaultLib.MANAGEMENT_MAX_FEE_IN_PERCENTAGE (500 = 5%),
+    /// performanceFee <= PlasmaVaultLib.PERFORMANCE_MAX_FEE_IN_PERCENTAGE (5000 = 50%) and a non-zero recipient
     function setDaoFeePackages(
         FusionFactoryStorageLib.FeePackage[] calldata packages_
     ) external onlyRole(DAO_FEE_MANAGER_ROLE) {
@@ -152,11 +200,17 @@ contract FusionFactory is UUPSUpgradeable, FusionFactoryAccessControl {
 
         uint256 length = packages_.length;
         for (uint256 i; i < length; ++i) {
-            if (packages_[i].managementFee > MAX_FEE_BASIS_POINTS) {
-                revert FusionFactoryLib.FeeExceedsMaximum(packages_[i].managementFee, MAX_FEE_BASIS_POINTS);
+            if (packages_[i].managementFee > PlasmaVaultLib.MANAGEMENT_MAX_FEE_IN_PERCENTAGE) {
+                revert FusionFactoryLib.FeeExceedsMaximum(
+                    packages_[i].managementFee,
+                    PlasmaVaultLib.MANAGEMENT_MAX_FEE_IN_PERCENTAGE
+                );
             }
-            if (packages_[i].performanceFee > MAX_FEE_BASIS_POINTS) {
-                revert FusionFactoryLib.FeeExceedsMaximum(packages_[i].performanceFee, MAX_FEE_BASIS_POINTS);
+            if (packages_[i].performanceFee > PlasmaVaultLib.PERFORMANCE_MAX_FEE_IN_PERCENTAGE) {
+                revert FusionFactoryLib.FeeExceedsMaximum(
+                    packages_[i].performanceFee,
+                    PlasmaVaultLib.PERFORMANCE_MAX_FEE_IN_PERCENTAGE
+                );
             }
             if (packages_[i].feeRecipient == address(0)) {
                 revert FusionFactoryLib.FeeRecipientZeroAddress();
@@ -177,6 +231,8 @@ contract FusionFactory is UUPSUpgradeable, FusionFactoryAccessControl {
     /// @param client_ Address of the business client
     /// @param packages_ Array of fee packages to assign
     /// @dev Only callable by DAO_FEE_MANAGER_ROLE
+    /// @dev Each package must have managementFee <= PlasmaVaultLib.MANAGEMENT_MAX_FEE_IN_PERCENTAGE (500 = 5%),
+    /// performanceFee <= PlasmaVaultLib.PERFORMANCE_MAX_FEE_IN_PERCENTAGE (5000 = 50%) and a non-zero recipient
     function setBusinessClientFeePackages(
         address client_,
         FusionFactoryStorageLib.FeePackage[] calldata packages_
@@ -186,11 +242,17 @@ contract FusionFactory is UUPSUpgradeable, FusionFactoryAccessControl {
 
         uint256 length = packages_.length;
         for (uint256 i; i < length; ++i) {
-            if (packages_[i].managementFee > MAX_FEE_BASIS_POINTS) {
-                revert FusionFactoryLib.FeeExceedsMaximum(packages_[i].managementFee, MAX_FEE_BASIS_POINTS);
+            if (packages_[i].managementFee > PlasmaVaultLib.MANAGEMENT_MAX_FEE_IN_PERCENTAGE) {
+                revert FusionFactoryLib.FeeExceedsMaximum(
+                    packages_[i].managementFee,
+                    PlasmaVaultLib.MANAGEMENT_MAX_FEE_IN_PERCENTAGE
+                );
             }
-            if (packages_[i].performanceFee > MAX_FEE_BASIS_POINTS) {
-                revert FusionFactoryLib.FeeExceedsMaximum(packages_[i].performanceFee, MAX_FEE_BASIS_POINTS);
+            if (packages_[i].performanceFee > PlasmaVaultLib.PERFORMANCE_MAX_FEE_IN_PERCENTAGE) {
+                revert FusionFactoryLib.FeeExceedsMaximum(
+                    packages_[i].performanceFee,
+                    PlasmaVaultLib.PERFORMANCE_MAX_FEE_IN_PERCENTAGE
+                );
             }
             if (packages_[i].feeRecipient == address(0)) {
                 revert FusionFactoryLib.FeeRecipientZeroAddress();
@@ -355,6 +417,9 @@ contract FusionFactory is UUPSUpgradeable, FusionFactoryAccessControl {
     function updateVestingPeriodInSeconds(
         uint256 newVestingPeriodInSeconds_
     ) external onlyRole(MAINTENANCE_MANAGER_ROLE) {
+        if (newVestingPeriodInSeconds_ == 0 || newVestingPeriodInSeconds_ > type(uint32).max) {
+            revert FusionFactoryLib.InvalidVestingPeriod();
+        }
         FusionFactoryStorageLib.setVestingPeriodInSeconds(newVestingPeriodInSeconds_);
         emit VestingPeriodInSecondsUpdated(newVestingPeriodInSeconds_);
     }
@@ -365,6 +430,18 @@ contract FusionFactory is UUPSUpgradeable, FusionFactoryAccessControl {
 
     function getFusionFactoryIndex() external view returns (uint256) {
         return FusionFactoryStorageLib.getFusionFactoryIndex();
+    }
+
+    /// @notice Returns whether a PlasmaVault was produced by this FusionFactory proxy after the registry upgrade
+    /// @param vault_ Address to check
+    /// @return True when this proxy recorded the vault during a successful clone or cloneSupervised call
+    /// @dev Provenance only. Since clone is permissionless and accepts any owner, true does not imply IPOR
+    /// endorsement, review or management of the vault. Vaults created before the registry upgrade return false.
+    /// Registry integrity relies on the factory and base addresses configured by MAINTENANCE_MANAGER_ROLE and
+    /// on implementation upgrades authorized by DEFAULT_ADMIN_ROLE.
+    /// Entries are permanent; there is no unset operation.
+    function isFusionVault(address vault_) external view returns (bool) {
+        return FusionFactoryStorageLib.isFusionVault(vault_);
     }
 
     function getFactoryAddresses() external view returns (FusionFactoryStorageLib.FactoryAddresses memory) {

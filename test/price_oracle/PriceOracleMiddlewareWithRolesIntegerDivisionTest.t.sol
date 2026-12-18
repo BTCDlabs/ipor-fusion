@@ -9,6 +9,8 @@ import {IPriceOracleMiddleware} from "../../contracts/price_oracle/IPriceOracleM
 
 contract PriceOracleMiddlewareWithRolesIntegerDivisionTest is Test {
     address private constant CHAINLINK_FEED_REGISTRY = 0x47Fb2585D2C56Fe188D0E6ec628a38b74fCeeeDf;
+    /// @dev Pendle market V3 factory (Ethereum) that deployed the markets used in this test
+    address private constant PENDLE_MARKET_FACTORY_V3 = 0x6fcf753f2C67b83f7B09746Bbc4FA0047b35D050;
     address public constant ADMIN = 0xD92E9F039E4189c342b4067CC61f5d063960D248;
 
     PriceOracleMiddlewareWithRoles private priceOracleMiddlewareProxy;
@@ -17,7 +19,7 @@ contract PriceOracleMiddlewareWithRolesIntegerDivisionTest is Test {
     address private constant PENDLE_MARKET = 0xB162B764044697cf03617C2EFbcB1f42e31E4766;
     address public constant PENDLE_ORACLE = 0x9a9Fa8338dd5E5B2188006f1Cd2Ef26d921650C2;
     uint32 private constant TWAP_WINDOW = 300;
-    uint256 private constant USE_PENDLE_ORACLE_METHOD = 0;
+    uint256 private constant USE_PENDLE_ORACLE_METHOD = 1;
 
     function setUp() public {
         vm.createSelectFork(vm.envString("ETHEREUM_PROVIDER_URL"), 22061720);
@@ -29,6 +31,10 @@ contract PriceOracleMiddlewareWithRolesIntegerDivisionTest is Test {
 
         vm.startPrank(ADMIN);
         priceOracleMiddlewareProxy.grantRole(priceOracleMiddlewareProxy.ADD_PT_TOKEN_PRICE(), ADMIN);
+        priceOracleMiddlewareProxy.grantRole(priceOracleMiddlewareProxy.SET_ASSETS_PRICES_SOURCES(), ADMIN);
+        address[] memory factories = new address[](1);
+        factories[0] = PENDLE_MARKET_FACTORY_V3;
+        priceOracleMiddlewareProxy.setPendleMarketFactories(factories, true);
         vm.stopPrank();
     }
 
